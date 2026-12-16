@@ -36,8 +36,10 @@ const GENRE_MAP = {
 const CATALOG_ENDPOINTS = {
   'phim-le': { path: '/v1/api/danh-sach/phim-le', type: 'movie' },
   'chieu-rap': { path: '/v1/api/danh-sach/phim-chieu-rap', type: 'movie' },
+  'long-tieng-le': { path: '/v1/api/danh-sach/phim-le', type: 'movie', sortLang: 'long-tieng' },
   'phim-bo': { path: '/v1/api/danh-sach/phim-bo', type: 'series' },
-  'hoat-hinh': { path: '/v1/api/danh-sach/hoat-hinh', type: 'series' }
+  'hoat-hinh': { path: '/v1/api/danh-sach/hoat-hinh', type: 'series' },
+  'long-tieng-bo': { path: '/v1/api/danh-sach/phim-bo', type: 'series', sortLang: 'long-tieng' }
 };
 
 class KKphimProvider extends BaseProvider {
@@ -86,25 +88,24 @@ class KKphimProvider extends BaseProvider {
 
   async listCatalog(kind, extra = {}) {
     const page = Math.max(1, Math.floor((parseInt(extra.skip, 10) || 0) / 20) + 1);
-    if (extra.search) return (await this.search(extra.search)).map((i) => this.toMeta(i));
-
-    let items = [];
-    if (extra.genre) {
-      // dùng danh-sach + category để giữ đúng loại phim (phim-le/phim-bo/...),
-      // endpoint the-loai trả lẫn cả movie lẫn series
-      const slug = GENRE_MAP[extra.genre] || String(extra.genre).toLowerCase().replace(/\s+/g, '-');
-      const ep = CATALOG_ENDPOINTS[kind] || CATALOG_ENDPOINTS['phim-le'];
-      const data = await this.request(
-        `${this.cfg.apiUrl}${ep.path}?category=${encodeURIComponent(slug)}&page=${page}&limit=20`
-      );
-      items = (data && data.data && data.data.items) || [];
-    } else {
-      const ep = CATALOG_ENDPOINTS[kind];
-      if (!ep) return [];
-      const data = await this.request(`${this.cfg.apiUrl}${ep.path}?page=${page}&limit=20`);
-      items = (data && data.data && data.data.items) || [];
+    const ep = CATALOG_ENDPOINTS[kind] || (extra.genre ? CATALOG_ENDPOINTS['phim-le'] : null);
+    if (extra.search) {
+      let items = await this.search(extra.search);
+      if (ep && ep.sortLang === 'long-tieng') {
+        items = items.filter((i) => /l[oồ]ng\s*ti[eế]ng/i.test(i.lang || ''));
+      }
+      return items.map((i) => this.toMeta(i));
     }
-    return items.map((i) => this.toMeta(this.normalizeItem(i, CATALOG_ENDPOINTS[kind] ? CATALOG_ENDPOINTS[kind].type : 'movie')));
+    if (!ep) return [];
+
+    const params = new URLSearchParams({ page: String(page), limit: '20' });
+    if (ep.sortLang) params.set('sort_lang', ep.sortLang);
+    if (extra.genre) {
+      params.set('category', GENRE_MAP[extra.genre] || String(extra.genre).toLowerCase().replace(/\s+/g, '-'));
+    }
+    const data = await this.request(`${this.cfg.apiUrl}${ep.path}?${params.toString()}`);
+    const items = (data && data.data && data.data.items) || [];
+    return items.map((i) => this.toMeta(this.normalizeItem(i, ep.type)));
   }
 
   async detail(slug) {

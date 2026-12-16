@@ -9,9 +9,11 @@ const CATALOG_DEFS = {
     { type: 'movie', id: 'kkphim-phim-le', name: 'Phim lẻ (KKphim)', genres: true },
     { type: 'movie', id: 'kkphim-chieu-rap', name: 'Chiếu rạp (KKphim)', genres: true },
     { type: 'movie', id: 'kkphim-long-tieng-le', name: 'Lồng tiếng (KKphim)', genres: true },
+    { type: 'movie', id: 'kkphim-viet-nam-le', name: 'Vietnam (KKphim)', genres: true },
     { type: 'series', id: 'kkphim-phim-bo', name: 'Phim bộ (KKphim)', genres: true },
     { type: 'series', id: 'kkphim-hoat-hinh', name: 'Hoạt hình (KKphim)', genres: true },
-    { type: 'series', id: 'kkphim-long-tieng-bo', name: 'Lồng tiếng (KKphim)', genres: true }
+    { type: 'series', id: 'kkphim-long-tieng-bo', name: 'Lồng tiếng (KKphim)', genres: true },
+    { type: 'series', id: 'kkphim-viet-nam-bo', name: 'Vietnam (KKphim)', genres: true }
   ],
   ophim: [
     { type: 'movie', id: 'ophim-phim-le', name: 'Phim lẻ (OPhim)' },

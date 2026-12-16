@@ -37,9 +37,11 @@ const CATALOG_ENDPOINTS = {
   'phim-le': { path: '/v1/api/danh-sach/phim-le', type: 'movie' },
   'chieu-rap': { path: '/v1/api/danh-sach/phim-chieu-rap', type: 'movie' },
   'long-tieng-le': { path: '/v1/api/danh-sach/phim-le', type: 'movie', sortLang: 'long-tieng' },
+  'viet-nam-le': { path: '/v1/api/danh-sach/phim-le', type: 'movie', country: 'viet-nam' },
   'phim-bo': { path: '/v1/api/danh-sach/phim-bo', type: 'series' },
   'hoat-hinh': { path: '/v1/api/danh-sach/hoat-hinh', type: 'series' },
-  'long-tieng-bo': { path: '/v1/api/danh-sach/phim-bo', type: 'series', sortLang: 'long-tieng' }
+  'long-tieng-bo': { path: '/v1/api/danh-sach/phim-bo', type: 'series', sortLang: 'long-tieng' },
+  'viet-nam-bo': { path: '/v1/api/danh-sach/phim-bo', type: 'series', country: 'viet-nam' }
 };
 
 class KKphimProvider extends BaseProvider {
@@ -57,7 +59,8 @@ class KKphimProvider extends BaseProvider {
       background: mapImageUrl(item.thumb_url, this.cfg.cdnImage),
       imdbId: item.imdb?.id || null,
       quality: item.quality,
-      lang: item.lang
+      lang: item.lang,
+      countries: Array.isArray(item.country) ? item.country.map((c) => c && c.slug).filter(Boolean) : []
     };
   }
 
@@ -94,12 +97,16 @@ class KKphimProvider extends BaseProvider {
       if (ep && ep.sortLang === 'long-tieng') {
         items = items.filter((i) => /l[oồ]ng\s*ti[eế]ng/i.test(i.lang || ''));
       }
+      if (ep && ep.country) {
+        items = items.filter((i) => Array.isArray(i.countries) && i.countries.includes(ep.country));
+      }
       return items.map((i) => this.toMeta(i));
     }
     if (!ep) return [];
 
     const params = new URLSearchParams({ page: String(page), limit: '20' });
     if (ep.sortLang) params.set('sort_lang', ep.sortLang);
+    if (ep.country) params.set('country', ep.country);
     if (extra.genre) {
       params.set('category', GENRE_MAP[extra.genre] || String(extra.genre).toLowerCase().replace(/\s+/g, '-'));
     }

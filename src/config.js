@@ -61,7 +61,8 @@ const PROVIDERS = {
     siteUrl: process.env.PHIM4K_SITE_URL || 'https://vsmov.com',
     referer: 'https://vsmov.com/',
     enabled: ENABLED_LIST ? ENABLED_LIST.includes('phim4k') : true,
-    proxy: false
+    // Phim4K (VSMOV) ngụy trang segment TS thành .png có header PNG giả -> đi qua HLS proxy để bóc header
+    proxy: true
   },
   tophim: {
     id: 'tophim',
@@ -108,7 +109,7 @@ const CONFIG = {
     process.env.USER_AGENT ||
     'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
   // Danh sách nguồn được bọc qua HLS proxy của addon ("*" = tất cả, "none" = không nguồn nào)
-  proxyProviders: csv('PROXY_PROVIDERS', ['nguonc']),
+  proxyProviders: csv('PROXY_PROVIDERS', ['nguonc', 'phim4k']),
   manifest: {
     id: 'community.vietstream',
     version: process.env.VERSION || '1.1.0',

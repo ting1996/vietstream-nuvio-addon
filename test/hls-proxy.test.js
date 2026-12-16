@@ -1,0 +1,107 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const http = require('node:http');
+const express = require('express');
+const { router, b64e, findTsSyncOffset } = require('../src/hls-proxy');
+
+function makeTsPackets(count, fillBase = 0x10) {
+  const packets = [];
+  for (let p = 0; p < count; p++) {
+    const pkt = Buffer.alloc(188, (fillBase + p) & 0xff);
+    pkt[0] = 0x47;
+    pkt[1] = 0x40;
+    pkt[2] = 0x00;
+    pkt[3] = 0x10 + (p % 16);
+    packets.push(pkt);
+  }
+  return Buffer.concat(packets);
+}
+
+function makeFakePngPrefix(paddingBytes = 128) {
+  const pngSig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const ihdr = Buffer.from([
+    0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+    0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53, 0xde
+  ]);
+  const idat = Buffer.from([0x00, 0x00, 0x00, 0x02, 0x49, 0x44, 0x41, 0x54, 0x78, 0xda, 0x00, 0x00, 0x00, 0x00]);
+  const iend = Buffer.from([0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82]);
+  const pad = Buffer.alloc(paddingBytes, 0xff);
+  return Buffer.concat([pngSig, ihdr, idat, iend, pad]);
+}
+
+test('findTsSyncOffset detects TS offset after fake PNG + padding', () => {
+  const prefix = makeFakePngPrefix(135);
+  const ts = makeTsPackets(4);
+  const combined = Buffer.concat([prefix, ts]);
+  assert.equal(findTsSyncOffset(combined), prefix.length);
+});
+
+test('findTsSyncOffset returns -1 for clean MPEG-TS starting at byte 0', () => {
+  const ts = makeTsPackets(4);
+  assert.equal(findTsSyncOffset(ts), -1);
+});
+
+test('findTsSyncOffset returns -1 for plain PNG without TS packets', () => {
+  const png = makeFakePngPrefix(32);
+  assert.equal(findTsSyncOffset(png), -1);
+});
+
+test('GET /hls/seg strips fake PNG header and rewrites headers/content-length', async () => {
+  const tsPayload = makeTsPackets(6, 0x20);
+  const fakePng = Buffer.concat([makeFakePngPrefix(135), tsPayload]);
+
+  const upstream = http.createServer((req, res) => {
+    if (req.url === '/seg.png') {
+      res.writeHead(200, {
+        'Content-Type': 'image/png',
+        'Content-Length': String(fakePng.length)
+      });
+      res.end(fakePng);
+      return;
+    }
+    if (req.url === '/seg.ts') {
+      res.writeHead(200, {
+        'Content-Type': 'video/mp2t',
+        'Content-Length': String(tsPayload.length)
+      });
+      res.end(tsPayload);
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  await new Promise((resolve) => upstream.listen(0, '127.0.0.1', resolve));
+  const upPort = upstream.address().port;
+
+  const app = express();
+  app.use('/', router);
+  const proxyServer = http.createServer(app);
+  await new Promise((resolve) => proxyServer.listen(0, '127.0.0.1', resolve));
+  const proxyPort = proxyServer.address().port;
+
+  try {
+    const pngTarget = `http://127.0.0.1:${upPort}/seg.png`;
+    const pngRes = await fetch(`http://127.0.0.1:${proxyPort}/hls/seg?url=${b64e(pngTarget)}&ref=&origin=`);
+    assert.equal(pngRes.status, 200);
+    assert.equal(pngRes.headers.get('content-type'), 'video/mp2t');
+    assert.equal(pngRes.headers.get('content-length'), String(tsPayload.length));
+    const pngBody = Buffer.from(await pngRes.arrayBuffer());
+    assert.deepEqual(pngBody, tsPayload);
+    assert.equal(pngBody[0], 0x47);
+
+    const tsTarget = `http://127.0.0.1:${upPort}/seg.ts`;
+    const tsRes = await fetch(`http://127.0.0.1:${proxyPort}/hls/seg?url=${b64e(tsTarget)}&ref=&origin=`);
+    assert.equal(tsRes.status, 200);
+    assert.equal(tsRes.headers.get('content-type'), 'video/mp2t');
+    assert.equal(tsRes.headers.get('content-length'), String(tsPayload.length));
+    const tsBody = Buffer.from(await tsRes.arrayBuffer());
+    assert.deepEqual(tsBody, tsPayload);
+  } finally {
+    await new Promise((resolve) => proxyServer.close(resolve));
+    await new Promise((resolve) => upstream.close(resolve));
+  }
+});

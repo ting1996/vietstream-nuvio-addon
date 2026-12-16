@@ -11,6 +11,82 @@ const { CONFIG } = require('./config');
 
 const router = express.Router();
 
+const PNG_SIG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const PNG_IEND = Buffer.from([0x49, 0x45, 0x4e, 0x44]);
+const TS_PACKET_SIZE = 188;
+const MAX_PROBE_BYTES = 16384;
+
+/**
+ * Find the byte offset of the first MPEG-TS sync byte (0x47) after a fake
+ * PNG/image header prefix, returning -1 if the buffer already starts with TS
+ * packets or no valid sync pattern is found.
+ */
+function findTsSyncOffset(buf) {
+  if (!buf || buf.length < TS_PACKET_SIZE * 2 + 2) return -1;
+  if (
+    buf[0] === 0x47 &&
+    buf[TS_PACKET_SIZE] === 0x47 &&
+    buf[TS_PACKET_SIZE * 2] === 0x47
+  ) {
+    return -1;
+  }
+
+  let start = 1;
+  if (buf.subarray(0, 8).equals(PNG_SIG)) {
+    const iendIdx = buf.indexOf(PNG_IEND, 8);
+    // Skip IEND chunk type (4B) + CRC (4B)
+    start = iendIdx >= 0 ? iendIdx + 8 : 8;
+  }
+
+  for (let i = start; i + TS_PACKET_SIZE * 2 < buf.length; i++) {
+    if (
+      buf[i] === 0x47 &&
+      buf[i + TS_PACKET_SIZE] === 0x47 &&
+      buf[i + TS_PACKET_SIZE * 2] === 0x47
+    ) {
+      if (i + TS_PACKET_SIZE * 3 < buf.length && buf[i + TS_PACKET_SIZE * 3] !== 0x47) {
+        continue;
+      }
+      return i;
+    }
+  }
+  return -1;
+}
+
+async function* streamRest(firstChunk, reader) {
+  try {
+    if (firstChunk && firstChunk.length > 0) yield firstChunk;
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (value && value.length > 0) yield value;
+    }
+  } finally {
+    reader.cancel().catch(() => {});
+  }
+}
+
+function copyPassthroughHeaders(res, up) {
+  res.status(up.status);
+  for (const h of ['content-type', 'content-length', 'content-range', 'accept-ranges']) {
+    const v = up.headers.get(h);
+    if (v) res.set(h, v);
+  }
+  res.set('Cache-Control', 'no-cache');
+}
+
+function pipeStream(res, firstChunk, reader) {
+  const stream = Readable.from(streamRest(firstChunk, reader));
+  res.on('close', () => {
+    if (!res.writableEnded) stream.destroy();
+  });
+  stream.on('error', () => {
+    if (!res.headersSent) res.status(502).end('upstream error');
+    else res.destroy();
+  });
+  stream.pipe(res);
+}
+
 function b64e(s) {
   return Buffer.from(String(s == null ? '' : s)).toString('base64url');
 }
@@ -100,8 +176,12 @@ router.get('/hls/seg', async (req, res) => {
   const ref = b64d(req.query.ref);
   const origin = b64d(req.query.origin);
   if (!/^https?:/i.test(target)) return res.status(400).send('bad url');
+  const mayBeImage = /\.(png|jpe?g|gif|webp)(\?|$)/i.test(target);
   try {
-    const up = await fetch(target, { headers: upstreamHeaders(ref, origin, req.headers.range), redirect: 'follow' });
+    const up = await fetch(target, {
+      headers: upstreamHeaders(ref, origin, mayBeImage ? undefined : req.headers.range),
+      redirect: 'follow'
+    });
     const ct = up.headers.get('content-type') || '';
     if (/mpegurl/i.test(ct) || /\.m3u8(\?|$)/i.test(target)) {
       // playlist biến thể lọt vào seg -> rewrite luôn
@@ -109,17 +189,57 @@ router.get('/hls/seg', async (req, res) => {
       res.set('Content-Type', 'application/vnd.apple.mpegurl');
       return res.send(rewriteM3u8(text, up.url || target, ref, origin, base));
     }
-    res.status(up.status);
-    for (const h of ['content-type', 'content-length', 'content-range', 'accept-ranges']) {
-      const v = up.headers.get(h);
-      if (v) res.set(h, v);
+    if (!up.body) {
+      copyPassthroughHeaders(res, up);
+      return res.end();
     }
-    res.set('Cache-Control', 'no-cache');
-    if (!up.body) return res.end();
-    Readable.fromWeb(up.body).pipe(res);
+
+    const shouldProbe = mayBeImage || /^image\//i.test(ct);
+    if (!shouldProbe) {
+      copyPassthroughHeaders(res, up);
+      return Readable.fromWeb(up.body).pipe(res);
+    }
+
+    const reader = up.body.getReader();
+    const chunks = [];
+    let total = 0;
+    let headBuf = Buffer.alloc(0);
+    let offset = -1;
+    try {
+      while (total < MAX_PROBE_BYTES) {
+        const { value, done } = await reader.read();
+        if (value && value.length > 0) {
+          const buf = Buffer.from(value);
+          chunks.push(buf);
+          total += buf.length;
+          headBuf = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, total);
+          offset = findTsSyncOffset(headBuf);
+          if (offset > 0) break;
+        }
+        if (done) break;
+      }
+    } catch (err) {
+      reader.cancel().catch(() => {});
+      throw err;
+    }
+
+    if (offset > 0) {
+      res.status(up.status === 206 ? 200 : up.status);
+      res.set('Content-Type', 'video/mp2t');
+      const origLen = parseInt(up.headers.get('content-length'), 10);
+      if (up.status === 200 && Number.isFinite(origLen) && origLen > offset) {
+        res.set('Content-Length', String(origLen - offset));
+      }
+      res.set('Cache-Control', 'no-cache');
+      return pipeStream(res, headBuf.subarray(offset), reader);
+    }
+
+    copyPassthroughHeaders(res, up);
+    pipeStream(res, headBuf, reader);
   } catch {
-    res.status(502).end('upstream error');
+    if (!res.headersSent) res.status(502).end('upstream error');
+    else res.destroy();
   }
 });
 
-module.exports = { router, getBaseUrl, b64e, b64d };
+module.exports = { router, getBaseUrl, b64e, b64d, findTsSyncOffset };

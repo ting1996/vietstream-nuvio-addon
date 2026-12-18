@@ -5,7 +5,7 @@ const path = require('node:path');
 const fs = require('node:fs');
 const { CONFIG, PROVIDERS } = require('./config');
 const cinemeta = require('./cinemeta');
-const { cached, getJson, withTimeout, getCache, setCache } = require('./utils');
+const { cached, getJson, getCache, setCache } = require('./utils');
 const { router: hlsRouter, getBaseUrl, b64e } = require('./hls-proxy');
 const { buildManifest, enabledProviders } = require('./manifest');
 
@@ -159,7 +159,6 @@ router.get('/', (req, res) => {
 
 // /stream/movie/tt123.json hoặc /stream/series/tt123:1:2.json
 router.get('/stream/:type/:id.json', async (req, res) => {
-  const reqStart = Date.now();
   const type = req.params.type === 'series' ? 'series' : 'movie';
   const parsed = parseId(req.params.id);
   const base = getBaseUrl(req);
@@ -171,11 +170,7 @@ router.get('/stream/:type/:id.json', async (req, res) => {
       if (hit) {
         streams = hit;
       } else {
-        const list = await withTimeout(
-          parsed.provider.streamsFromSlug(parsed.slug, type, parsed.season, parsed.episode),
-          CONFIG.streamTimeout,
-          []
-        );
+        const list = await parsed.provider.streamsFromSlug(parsed.slug, type, parsed.season, parsed.episode);
         if (list && list.length) {
           streams = list;
           setCache(key, list, 5 * 60 * 1000);
@@ -187,12 +182,11 @@ router.get('/stream/:type/:id.json', async (req, res) => {
       if (hit) {
         streams = hit;
       } else {
-        const meta = await withTimeout(cinemeta.getMeta(type, parsed.imdbId), 3000, null);
+        const meta = await cinemeta.getMeta(type, parsed.imdbId);
         if (meta) {
-          const remaining = Math.max(2500, CONFIG.streamTimeout - (Date.now() - reqStart));
-          const rawPromises = Object.values(providers).map((p) =>
-            p
-              .resolveStream({
+          const results = await Promise.allSettled(
+            Object.values(providers).map((p) =>
+              p.resolveStream({
                 imdbId: parsed.imdbId,
                 title: meta.name,
                 year: meta.year,
@@ -200,27 +194,14 @@ router.get('/stream/:type/:id.json', async (req, res) => {
                 season: parsed.season,
                 episode: parsed.episode
               })
-              .catch(() => [])
+            )
           );
-          const fastResults = await Promise.all(
-            rawPromises.map((pr) => withTimeout(pr, remaining, []))
-          );
-          for (const list of fastResults) {
-            if (Array.isArray(list) && list.length) streams.push(...list);
+          for (const r of results) {
+            if (r.status === 'fulfilled' && Array.isArray(r.value) && r.value.length) {
+              streams.push(...r.value);
+            }
           }
           if (streams.length) setCache(key, streams, 5 * 60 * 1000);
-
-          Promise.allSettled(rawPromises).then((allResults) => {
-            const fullStreams = [];
-            for (const r of allResults) {
-              if (r.status === 'fulfilled' && Array.isArray(r.value) && r.value.length) {
-                fullStreams.push(...r.value);
-              }
-            }
-            if (fullStreams.length > streams.length) {
-              setCache(key, fullStreams, 5 * 60 * 1000);
-            }
-          });
         }
       }
     }

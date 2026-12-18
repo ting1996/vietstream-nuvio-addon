@@ -123,7 +123,7 @@ class NguoncProvider extends BaseProvider {
       const origin = new URL(embedUrl).origin;
       const html = await getText(embedUrl, {
         headers: { 'User-Agent': UA, Referer: 'https://phim.nguonc.com/', Origin: 'https://phim.nguonc.com' },
-        timeout: 3500
+        timeout: 6000
       });
       if (!html) return null;
 

@@ -101,7 +101,7 @@ class Phim4kProvider extends BaseProvider {
   async resolveEmbed(embedUrl) {
     const html = await getText(embedUrl, {
       headers: { 'User-Agent': CONFIG.userAgent, Referer: this.cfg.referer },
-      timeout: 4000
+      timeout: 8000
     });
     if (!html) return null;
     const bm = html.match(/baseUrl\s*=\s*"([^"]+)"/);

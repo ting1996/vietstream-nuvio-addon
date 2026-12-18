@@ -2,7 +2,7 @@
 
 const cheerio = require('cheerio');
 const BaseProvider = require('./base');
-const { getJson, getText, cached, qualityFromText } = require('../utils');
+const { getJson, getText, cached, qualityFromText, withTimeout } = require('../utils');
 const { CONFIG } = require('../config');
 
 const DEAD_HUBCLOUD_RE = /hubcloud\.(ink|dad|cx|lol|top|rocks|site|buzz)/gi;
@@ -398,11 +398,17 @@ class KhdhubProvider extends BaseProvider {
       .slice(0, maxEntries);
 
     const settled = await Promise.allSettled(
-      sorted.map(async (entry) => {
-        const hcUrl = await this.resolveEntryToHubCloud(entry);
-        if (!hcUrl) return [];
-        return this.resolveHubCloud(hcUrl, entry);
-      })
+      sorted.map((entry) =>
+        withTimeout(
+          (async () => {
+            const hcUrl = await this.resolveEntryToHubCloud(entry);
+            if (!hcUrl) return [];
+            return this.resolveHubCloud(hcUrl, entry);
+          })(),
+          5500,
+          []
+        )
+      )
     );
 
     const streams = [];

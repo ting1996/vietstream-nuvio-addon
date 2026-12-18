@@ -2,7 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { getJson, withTimeout } = require('../src/utils');
+const { getJson, withTimeout, getCache, setCache } = require('../src/utils');
 const BaseProvider = require('../src/providers/base');
 
 test('HTTP timeout remains active until fetch settles', async () => {
@@ -51,4 +51,13 @@ test('BaseProvider.streamsFromDetail extracts servers in parallel', async () => 
   const elapsed = Date.now() - started;
   assert.equal(streams.length, 3);
   assert.ok(elapsed < 100, `expected parallel extraction (<100ms), got ${elapsed}ms`);
+});
+
+test('setCache and getCache round-trip values and respect TTL expiry', async () => {
+  setCache('test:roundtrip', { ok: true }, 200);
+  assert.deepEqual(getCache('test:roundtrip'), { ok: true });
+
+  setCache('test:expired', 'stale', 10);
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(getCache('test:expired'), null);
 });

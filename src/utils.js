@@ -126,19 +126,32 @@ function m3u8FromText(text) {
 
 const _cache = new Map();
 
-function cached(key, ttlMs, fn) {
+function getCache(key) {
   const hit = _cache.get(key);
+  if (!hit) return null;
+  if (hit.exp <= Date.now()) {
+    _cache.delete(key);
+    return null;
+  }
+  return hit.value;
+}
+
+function setCache(key, value, ttlMs) {
+  if (value === null || value === undefined) return;
   const now = Date.now();
-  if (hit && hit.exp > now) return Promise.resolve(hit.value);
+  if (_cache.size > 800) {
+    for (const [k, v] of _cache) if (v.exp <= now) _cache.delete(k);
+  }
+  _cache.set(key, { value, exp: now + ttlMs });
+}
+
+function cached(key, ttlMs, fn) {
+  const hit = getCache(key);
+  if (hit !== null) return Promise.resolve(hit);
   return Promise.resolve()
     .then(fn)
     .then((value) => {
-      if (value !== null && value !== undefined) {
-        if (_cache.size > 800) {
-          for (const [k, v] of _cache) if (v.exp <= now) _cache.delete(k);
-        }
-        _cache.set(key, { value, exp: Date.now() + ttlMs });
-      }
+      setCache(key, value, ttlMs);
       return value;
     })
     .catch(() => null);
@@ -159,6 +172,8 @@ module.exports = {
   getJson,
   getText,
   withTimeout,
+  getCache,
+  setCache,
   normTitle,
   stripHtml,
   parseEpNum,

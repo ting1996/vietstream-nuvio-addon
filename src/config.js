@@ -97,17 +97,6 @@ const PROVIDERS = {
     searchTimeout: parseInt(process.env.XEM20_SEARCH_TIMEOUT, 10) || 8000,
     detailTimeout: parseInt(process.env.XEM20_DETAIL_TIMEOUT, 10) || 10000,
     streamTimeout: parseInt(process.env.XEM20_STREAM_TIMEOUT, 10) || 12000
-  },
-  '4khdhub': {
-    id: '4khdhub',
-    name: '4KHDHub',
-    prefix: '4kh_',
-    apiUrl: process.env.KHDHUB_SITE_URL || 'https://4khdhub.lol',
-    domainsUrl: process.env.KHDHUB_DOMAINS_URL || 'https://cdn.jsdelivr.net/gh/phisher98/TVVVV@main/domains.json',
-    referer: `${process.env.KHDHUB_SITE_URL || 'https://4khdhub.lol'}/`,
-    enabled: ENABLED_LIST ? ENABLED_LIST.includes('4khdhub') : true,
-    // Chỉ trả link R2 / PixelServer trực tiếp (không IP-lock, không proxy qua Render)
-    proxy: false
   }
 };
 

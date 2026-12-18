@@ -244,16 +244,38 @@ class KhdhubProvider extends BaseProvider {
   }
 
   async getSiteUrl() {
-    if (process.env.KHDHUB_SITE_URL) return process.env.KHDHUB_SITE_URL.replace(/\/+$/, '');
-    return cached('4khdhub:domain', 6 * 3600 * 1000, async () => {
-      if (this.cfg.domainsUrl) {
-        const data = await getJson(this.cfg.domainsUrl, { timeout: 4000 });
-        if (data && typeof data['4khdhub'] === 'string' && /^https?:\/\//i.test(data['4khdhub'])) {
-          return data['4khdhub'].replace(/\/+$/, '');
-        }
+    return (process.env.KHDHUB_SITE_URL || this._siteUrlOverride || this.cfg.apiUrl).replace(/\/+$/, '');
+  }
+
+  async refreshSiteUrl() {
+    if (process.env.KHDHUB_SITE_URL || !this.cfg.domainsUrl) return null;
+    const next = await cached('4khdhub:domain', 6 * 3600 * 1000, async () => {
+      const data = await getJson(this.cfg.domainsUrl, { timeout: 4000 });
+      if (data && typeof data['4khdhub'] === 'string' && /^https?:\/\//i.test(data['4khdhub'])) {
+        return data['4khdhub'].replace(/\/+$/, '');
       }
-      return this.cfg.apiUrl.replace(/\/+$/, '');
+      return null;
     });
+    if (next) this._siteUrlOverride = next;
+    return next;
+  }
+
+  async fetchPageHtml(pathAndQuery) {
+    const siteUrl = await this.getSiteUrl();
+    let html = await getText(`${siteUrl}${pathAndQuery}`, {
+      headers: { ...this.htmlHeaders, Referer: `${siteUrl}/` },
+      timeout: this.cfg.timeout || 6500
+    });
+    if (html) return { html, siteUrl };
+    const refreshed = await this.refreshSiteUrl();
+    if (refreshed && refreshed !== siteUrl) {
+      html = await getText(`${refreshed}${pathAndQuery}`, {
+        headers: { ...this.htmlHeaders, Referer: `${refreshed}/` },
+        timeout: this.cfg.timeout || 6500
+      });
+      if (html) return { html, siteUrl: refreshed };
+    }
+    return { html: null, siteUrl };
   }
 
   toMeta(it) {
@@ -273,24 +295,17 @@ class KhdhubProvider extends BaseProvider {
     if (!q) return [];
     const siteUrl = await this.getSiteUrl();
     return cached(`4kh:search:${siteUrl}:${q.toLowerCase()}`, 10 * 60 * 1000, async () => {
-      const html = await getText(`${siteUrl}/?s=${encodeURIComponent(q)}`, {
-        headers: { ...this.htmlHeaders, Referer: `${siteUrl}/` },
-        timeout: this.cfg.timeout || 4500
-      });
-      return parseSearchCards(html, siteUrl);
+      const { html, siteUrl: activeUrl } = await this.fetchPageHtml(`/?s=${encodeURIComponent(q)}`);
+      return parseSearchCards(html, activeUrl);
     });
   }
 
   async listCatalog(kind, extra = {}) {
     if (extra.search) return (await this.search(extra.search)).map((i) => this.toMeta(i));
     const page = Math.max(1, Math.floor((parseInt(extra.skip, 10) || 0) / 20) + 1);
-    const siteUrl = await this.getSiteUrl();
     const cat = kind === 'series' ? 'series' : 'movies';
-    const url = page > 1 ? `${siteUrl}/category/${cat}/page/${page}/` : `${siteUrl}/category/${cat}/`;
-    const html = await getText(url, {
-      headers: { ...this.htmlHeaders, Referer: `${siteUrl}/` },
-      timeout: this.cfg.timeout || 4500
-    });
+    const path = page > 1 ? `/category/${cat}/page/${page}/` : `/category/${cat}/`;
+    const { html, siteUrl } = await this.fetchPageHtml(path);
     return parseSearchCards(html, siteUrl).map((i) => this.toMeta(i));
   }
 
@@ -299,10 +314,8 @@ class KhdhubProvider extends BaseProvider {
     const cleanSlug = String(slug || '').replace(/^\/+|\/+$/g, '');
     if (!cleanSlug) return null;
     return cached(`4kh:html:${siteUrl}:${cleanSlug}`, 30 * 60 * 1000, async () => {
-      return getText(`${siteUrl}/${cleanSlug}/`, {
-        headers: { ...this.htmlHeaders, Referer: `${siteUrl}/` },
-        timeout: this.cfg.timeout || 4500
-      });
+      const { html } = await this.fetchPageHtml(`/${cleanSlug}/`);
+      return html;
     });
   }
 
@@ -331,7 +344,7 @@ class KhdhubProvider extends BaseProvider {
     if (!url) return null;
     if (/hubcloud\.|hubdrive\./i.test(url)) return url;
     return cached(`4kh:redir:${url}`, 30 * 60 * 1000, async () => {
-      const html = await getText(url, { headers: this.htmlHeaders, timeout: 4500 });
+      const html = await getText(url, { headers: this.htmlHeaders, timeout: 6500 });
       return decodeRedirectPayload(html) || null;
     });
   }
@@ -344,7 +357,7 @@ class KhdhubProvider extends BaseProvider {
     if (entry.hubDriveUrl) {
       const resolvedDrive = await this.resolveRedirectUrl(entry.hubDriveUrl);
       if (resolvedDrive) {
-        const html = await getText(resolvedDrive, { headers: this.htmlHeaders, timeout: 4500 });
+        const html = await getText(resolvedDrive, { headers: this.htmlHeaders, timeout: 6500 });
         if (html) {
           const $ = cheerio.load(html);
           const inner = $('a[href]')
@@ -364,7 +377,7 @@ class KhdhubProvider extends BaseProvider {
     return cached(`4kh:hc:${fixedUrl}`, 5 * 60 * 1000, async () => {
       const redirectHtml = await getText(fixedUrl, {
         headers: { ...this.htmlHeaders, Referer: fixedUrl },
-        timeout: 4500
+        timeout: 6500
       });
       if (!redirectHtml) return [];
       const match = redirectHtml.match(/var\s+url\s*=\s*'([^']+)'/);
@@ -372,7 +385,7 @@ class KhdhubProvider extends BaseProvider {
       const finalUrl = match[1].replace(DEAD_HUBCLOUD_RE, 'hubcloud.ist');
       const linksHtml = await getText(finalUrl, {
         headers: { ...this.htmlHeaders, Referer: fixedUrl },
-        timeout: 4500
+        timeout: 6500
       });
       return extractHubCloudLinks(linksHtml, meta);
     });

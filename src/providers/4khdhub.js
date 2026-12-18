@@ -6,7 +6,7 @@ const { getJson, getText, cached, qualityFromText } = require('../utils');
 const { CONFIG } = require('../config');
 
 const DEAD_HUBCLOUD_RE = /hubcloud\.(ink|dad|cx|lol|top|rocks|site|buzz)/gi;
-const SKIP_LINK_RE = /gpdl|pixel\.hubcloud\.ist|pixeldrain\.dev|mega\.nz|gamerxyt\.com|telegram|t\.me|tinyurl|hub\.pyramid\.surf|\/drive\/admin/i;
+const SKIP_LINK_RE = /gpdl|pixel\.hubcloud\.ist|pixeldrain\.dev|mega\.nz|gamerxyt\.com|telegram|t\.me|tinyurl|hub\.pyramid\.surf|\/drive\/admin|\.workers\.dev(?:\/|$)|play4u\.pages\.dev|\/tg\/go/i;
 
 function rot13(str) {
   return String(str || '').replace(/[a-zA-Z]/g, (c) => {
@@ -200,12 +200,14 @@ function extractHubCloudLinks(html, meta = {}) {
     let server = null;
     if (/pixelserver|pixeldrain/i.test(text) || /pixeldrain\.com/i.test(href)) {
       server = 'PixelServer';
-    } else if (/download file/i.test(text) || /r2\.dev|cloudflarestorage/i.test(href)) {
-      server = 'Direct';
-    } else if (/zipdisk/i.test(text) || /workers\.dev/i.test(href)) {
-      server = 'Worker';
-    } else if (/\bfsl\b/i.test(text)) {
+    } else if (/r2\.cloudflarestorage\.com|r2\.dev/i.test(href)) {
+      server = 'R2 Direct';
+    } else if (/\bfslv?2?\b/i.test(text)) {
       server = 'FSL';
+    } else if (/download file/i.test(text)) {
+      server = 'Direct';
+    } else if (/zipdisk/i.test(text)) {
+      server = 'ZipDisk';
     }
 
     if (!server) return;
@@ -376,7 +378,7 @@ class KhdhubProvider extends BaseProvider {
     });
   }
 
-  async resolveEntries(entries, movieName, maxEntries = 4) {
+  async resolveEntries(entries, movieName, maxEntries = 8) {
     if (!Array.isArray(entries) || !entries.length) return [];
     const sorted = [...entries]
       .sort((a, b) => qualityRank(b.quality) - qualityRank(a.quality))

@@ -95,11 +95,13 @@ test('parseMovieDownloads and parseSeriesEpisodeDownloads extract exact items', 
   assert.equal(epEntries[0].hubCloudUrl, 'https://greenmotors.club/?id=s5e2');
 });
 
-test('extractHubCloudLinks normalizes Pixeldrain and filters dead/blocked hosts', () => {
+test('extractHubCloudLinks keeps direct R2/PixelServer links and drops IP-locked workers', () => {
   const html = `
     <title>Movie.2160p.mkv</title>
     <div id="size">20.5 GB</div>
+    <a href="https://556138dca7367763ed46eecaa4284eca.r2.cloudflarestorage.com/hub3/Movie [2160p].mkv">Download [FSLv2 Server]</a>
     <a href="https://bsnl.server96.workers.dev/abc">Download File [20.5 GB]</a>
+    <a href="https://play4u.pages.dev/?u=abc">Watch Online</a>
     <a href="https://pixeldrain.com/u/xyz123">PixelServer</a>
     <a href="https://hub.pyramid.surf/dead">Download File</a>
     <a href="https://t.me/hubcloudreport">@Telegram Group</a>
@@ -108,20 +110,19 @@ test('extractHubCloudLinks normalizes Pixeldrain and filters dead/blocked hosts'
   assert.deepEqual(
     links.map((l) => ({ server: l.server, url: l.url, quality: l.quality })),
     [
-      { server: 'Direct', url: 'https://bsnl.server96.workers.dev/abc', quality: '4K' },
+      {
+        server: 'R2 Direct',
+        url: 'https://556138dca7367763ed46eecaa4284eca.r2.cloudflarestorage.com/hub3/Movie%20[2160p].mkv',
+        quality: '4K'
+      },
       { server: 'PixelServer', url: 'https://pixeldrain.com/api/file/xyz123', quality: '4K' }
     ]
   );
 });
 
-test('extractHubCloudLinks percent-encodes spaces in MKV URLs', () => {
-  const html = `<a href="https://aws.amazon-in.workers.dev/123/The Dark Knight [Hindi].mkv">Download File [25 GB]</a>`;
-  const links = extractHubCloudLinks(html, { quality: '4K' });
-  assert.equal(links.length, 1);
-  assert.equal(
-    links[0].url,
-    'https://aws.amazon-in.workers.dev/123/The%20Dark%20Knight%20[Hindi].mkv'
-  );
+test('4khdhub provider does not proxy streams through Render', () => {
+  const { PROVIDERS } = require('../src/config');
+  assert.equal(PROVIDERS['4khdhub'].proxy, false);
 });
 
 test('buildManifest exposes 4KHDHub movie and series catalogs', () => {

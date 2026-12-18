@@ -113,8 +113,8 @@ const PROVIDERS = {
 
 const CONFIG = {
   port: parseInt(process.env.PORT, 10) || 7001,
-  timeout: parseInt(process.env.TIMEOUT, 10) || 8000,
-  streamTimeout: parseInt(process.env.TIMEOUT_STREAM, 10) || 9000,
+  timeout: parseInt(process.env.TIMEOUT, 10) || 5000,
+  streamTimeout: parseInt(process.env.TIMEOUT_STREAM, 10) || 6000,
   cinemetaUrl: process.env.CINEMETA_URL || 'https://v3-cinemeta.strem.io',
   userAgent:
     process.env.USER_AGENT ||

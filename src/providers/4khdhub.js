@@ -275,7 +275,7 @@ class KhdhubProvider extends BaseProvider {
     return cached(`4kh:search:${siteUrl}:${q.toLowerCase()}`, 10 * 60 * 1000, async () => {
       const html = await getText(`${siteUrl}/?s=${encodeURIComponent(q)}`, {
         headers: { ...this.htmlHeaders, Referer: `${siteUrl}/` },
-        timeout: this.cfg.timeout || 10000
+        timeout: this.cfg.timeout || 4500
       });
       return parseSearchCards(html, siteUrl);
     });
@@ -289,7 +289,7 @@ class KhdhubProvider extends BaseProvider {
     const url = page > 1 ? `${siteUrl}/category/${cat}/page/${page}/` : `${siteUrl}/category/${cat}/`;
     const html = await getText(url, {
       headers: { ...this.htmlHeaders, Referer: `${siteUrl}/` },
-      timeout: this.cfg.timeout || 10000
+      timeout: this.cfg.timeout || 4500
     });
     return parseSearchCards(html, siteUrl).map((i) => this.toMeta(i));
   }
@@ -301,7 +301,7 @@ class KhdhubProvider extends BaseProvider {
     return cached(`4kh:html:${siteUrl}:${cleanSlug}`, 30 * 60 * 1000, async () => {
       return getText(`${siteUrl}/${cleanSlug}/`, {
         headers: { ...this.htmlHeaders, Referer: `${siteUrl}/` },
-        timeout: this.cfg.timeout || 10000
+        timeout: this.cfg.timeout || 4500
       });
     });
   }
@@ -331,7 +331,7 @@ class KhdhubProvider extends BaseProvider {
     if (!url) return null;
     if (/hubcloud\.|hubdrive\./i.test(url)) return url;
     return cached(`4kh:redir:${url}`, 30 * 60 * 1000, async () => {
-      const html = await getText(url, { headers: this.htmlHeaders, timeout: 8000 });
+      const html = await getText(url, { headers: this.htmlHeaders, timeout: 4500 });
       return decodeRedirectPayload(html) || null;
     });
   }
@@ -339,12 +339,12 @@ class KhdhubProvider extends BaseProvider {
   async resolveEntryToHubCloud(entry) {
     if (entry.hubCloudUrl) {
       const resolved = await this.resolveRedirectUrl(entry.hubCloudUrl);
-      if (resolved && /hubcloud\./i.test(resolved)) return resolved;
+      return resolved && /hubcloud\./i.test(resolved) ? resolved : null;
     }
     if (entry.hubDriveUrl) {
       const resolvedDrive = await this.resolveRedirectUrl(entry.hubDriveUrl);
       if (resolvedDrive) {
-        const html = await getText(resolvedDrive, { headers: this.htmlHeaders, timeout: 8000 });
+        const html = await getText(resolvedDrive, { headers: this.htmlHeaders, timeout: 4500 });
         if (html) {
           const $ = cheerio.load(html);
           const inner = $('a[href]')
@@ -364,7 +364,7 @@ class KhdhubProvider extends BaseProvider {
     return cached(`4kh:hc:${fixedUrl}`, 5 * 60 * 1000, async () => {
       const redirectHtml = await getText(fixedUrl, {
         headers: { ...this.htmlHeaders, Referer: fixedUrl },
-        timeout: 8000
+        timeout: 4500
       });
       if (!redirectHtml) return [];
       const match = redirectHtml.match(/var\s+url\s*=\s*'([^']+)'/);
@@ -372,13 +372,13 @@ class KhdhubProvider extends BaseProvider {
       const finalUrl = match[1].replace(DEAD_HUBCLOUD_RE, 'hubcloud.ist');
       const linksHtml = await getText(finalUrl, {
         headers: { ...this.htmlHeaders, Referer: fixedUrl },
-        timeout: 8000
+        timeout: 4500
       });
       return extractHubCloudLinks(linksHtml, meta);
     });
   }
 
-  async resolveEntries(entries, movieName, maxEntries = 8) {
+  async resolveEntries(entries, movieName, maxEntries = 6) {
     if (!Array.isArray(entries) || !entries.length) return [];
     const sorted = [...entries]
       .sort((a, b) => qualityRank(b.quality) - qualityRank(a.quality))

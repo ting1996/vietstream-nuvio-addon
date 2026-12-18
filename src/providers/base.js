@@ -179,27 +179,26 @@ class BaseProvider {
   async streamsFromDetail(d, { season, episode }) {
     const isMovie = d.type !== 'series';
     const epNum = isMovie ? null : parseInt(episode, 10) || 1;
-    const streams = [];
-    for (const server of d.servers || []) {
-      const items = server.items || [];
-      const ep = this.pickEpisode(items, epNum, isMovie);
-      if (!ep) continue;
-      const audio = detectAudio(server.serverName, detectAudio(d.lang, 'Vietsub'));
-      const src = await this.extractStreamItem(ep);
-      if (!src) continue;
-      streams.push(
-        this.makeStream({
+    const defaultHeaders = { 'User-Agent': require('../config').CONFIG.userAgent, Referer: this.cfg.referer };
+    const results = await Promise.all(
+      (d.servers || []).map(async (server) => {
+        const ep = this.pickEpisode(server.items || [], epNum, isMovie);
+        if (!ep) return null;
+        const audio = detectAudio(server.serverName, detectAudio(d.lang, 'Vietsub'));
+        const src = await this.extractStreamItem(ep);
+        if (!src) return null;
+        return this.makeStream({
           movieName: d.name,
           epLabel: isMovie ? ep.name || 'Full' : `Tập ${epNum}`,
           audio,
           quality: qualityFromText(ep.filename || ep.name, d.quality),
           url: src.url,
           externalUrl: src.externalUrl,
-          headers: src.headers || { 'User-Agent': require('../config').CONFIG.userAgent, Referer: this.cfg.referer }
-        })
-      );
-    }
-    return streams;
+          headers: src.headers || defaultHeaders
+        });
+      })
+    );
+    return results.filter(Boolean);
   }
 
   // Mỗi provider tự cài cách lấy m3u8 từ 1 episode item

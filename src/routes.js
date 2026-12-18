@@ -5,7 +5,7 @@ const path = require('node:path');
 const fs = require('node:fs');
 const { CONFIG, PROVIDERS } = require('./config');
 const cinemeta = require('./cinemeta');
-const { cached, getJson } = require('./utils');
+const { cached, getJson, withTimeout } = require('./utils');
 const { router: hlsRouter, getBaseUrl, b64e } = require('./hls-proxy');
 const { buildManifest, enabledProviders } = require('./manifest');
 
@@ -84,7 +84,10 @@ function wrapProxy(stream, baseUrl) {
     const isDirectFile =
       (cfg && cfg.proxyMode === 'direct') || /\.(mkv|mp4|avi|webm)(\?|$)/i.test(stream.url);
     const endpoint = isDirectFile ? 'seg' : 'manifest.m3u8';
-    stream.url = `${baseUrl}/hls/${endpoint}?url=${b64e(stream.url)}&ref=${b64e(h.Referer || '')}&origin=${b64e(h.Origin || '')}`;
+    return {
+      ...stream,
+      url: `${baseUrl}/hls/${endpoint}?url=${b64e(stream.url)}&ref=${b64e(h.Referer || '')}&origin=${b64e(h.Origin || '')}`
+    };
   }
   return stream;
 }
@@ -163,28 +166,42 @@ router.get('/stream/:type/:id.json', async (req, res) => {
   let streams = [];
   try {
     if (parsed && parsed.provider) {
-      // ID có prefix nguồn (kk_..., nc_...) -> lấy trực tiếp, không cần Cinemeta
-      streams = await parsed.provider.streamsFromSlug(parsed.slug, type, parsed.season, parsed.episode);
+      const key = `streams:${parsed.provider.id}:${type}:${parsed.slug}:${parsed.season || ''}:${parsed.episode || ''}`;
+      streams = (await cached(key, 5 * 60 * 1000, async () => {
+        const list = await withTimeout(
+          parsed.provider.streamsFromSlug(parsed.slug, type, parsed.season, parsed.episode),
+          CONFIG.streamTimeout,
+          []
+        );
+        return list && list.length ? list : null;
+      })) || [];
     } else if (parsed) {
-      // IMDb ID -> tra tên phim từ Cinemeta rồi hỏi từng nguồn
-      const meta = await cinemeta.getMeta(type, parsed.imdbId);
-      if (meta) {
+      const key = `streams:imdb:${type}:${parsed.imdbId}:${parsed.season || ''}:${parsed.episode || ''}`;
+      streams = (await cached(key, 5 * 60 * 1000, async () => {
+        const meta = await cinemeta.getMeta(type, parsed.imdbId);
+        if (!meta) return null;
         const results = await Promise.allSettled(
           Object.values(providers).map((p) =>
-            p.resolveStream({
-              imdbId: parsed.imdbId,
-              title: meta.name,
-              year: meta.year,
-              type,
-              season: parsed.season,
-              episode: parsed.episode
-            })
+            withTimeout(
+              p.resolveStream({
+                imdbId: parsed.imdbId,
+                title: meta.name,
+                year: meta.year,
+                type,
+                season: parsed.season,
+                episode: parsed.episode
+              }),
+              CONFIG.streamTimeout,
+              []
+            )
           )
         );
+        const list = [];
         for (const r of results) {
-          if (r.status === 'fulfilled' && Array.isArray(r.value)) streams.push(...r.value);
+          if (r.status === 'fulfilled' && Array.isArray(r.value)) list.push(...r.value);
         }
-      }
+        return list.length ? list : null;
+      })) || [];
     }
   } catch (e) {
     console.warn('[stream] lỗi:', e.message);

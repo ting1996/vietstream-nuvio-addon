@@ -123,7 +123,7 @@ class NguoncProvider extends BaseProvider {
       const origin = new URL(embedUrl).origin;
       const html = await getText(embedUrl, {
         headers: { 'User-Agent': UA, Referer: 'https://phim.nguonc.com/', Origin: 'https://phim.nguonc.com' },
-        timeout: 6000
+        timeout: 3500
       });
       if (!html) return null;
 
@@ -167,15 +167,15 @@ class NguoncProvider extends BaseProvider {
   async streamsFromDetail(d, { season, episode }) {
     const isMovie = d.type !== 'series';
     const epNum = isMovie ? null : parseInt(episode, 10) || 1;
-    const streams = [];
-    for (const server of d.servers || []) {
-      const ep = this.pickEpisode(server.items, epNum, isMovie);
-      if (!ep) continue;
-      const src = await this.extractStreamItem(ep); // tuần tự: ít request song song
-      if (!src) continue;
-      const audio = require('../utils').detectAudio(server.serverName, require('../utils').detectAudio(d.lang, 'Vietsub'));
-      streams.push(
-        this.makeStream({
+    const { detectAudio } = require('../utils');
+    const results = await Promise.all(
+      (d.servers || []).map(async (server) => {
+        const ep = this.pickEpisode(server.items, epNum, isMovie);
+        if (!ep) return null;
+        const src = await this.extractStreamItem(ep);
+        if (!src) return null;
+        const audio = detectAudio(server.serverName, detectAudio(d.lang, 'Vietsub'));
+        return this.makeStream({
           movieName: d.name,
           epLabel: isMovie ? ep.name || 'Full' : `Tập ${epNum}`,
           audio,
@@ -183,10 +183,10 @@ class NguoncProvider extends BaseProvider {
           url: src.url,
           externalUrl: src.externalUrl,
           headers: src.headers || { 'User-Agent': UA, Referer: this.cfg.referer }
-        })
-      );
-    }
-    return streams;
+        });
+      })
+    );
+    return results.filter(Boolean);
   }
 
   async streamsFromSlug(slug, type, season, episode) {

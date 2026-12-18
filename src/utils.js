@@ -144,9 +144,21 @@ function cached(key, ttlMs, fn) {
     .catch(() => null);
 }
 
+function withTimeout(promise, ms, fallback = null) {
+  let timer;
+  const timeout = new Promise((resolve) => {
+    timer = setTimeout(() => resolve(fallback), ms);
+  });
+  return Promise.race([
+    Promise.resolve(promise).catch(() => fallback),
+    timeout
+  ]).finally(() => clearTimeout(timer));
+}
+
 module.exports = {
   getJson,
   getText,
+  withTimeout,
   normTitle,
   stripHtml,
   parseEpNum,

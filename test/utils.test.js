@@ -2,7 +2,8 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { getJson } = require('../src/utils');
+const { getJson, withTimeout } = require('../src/utils');
+const BaseProvider = require('../src/providers/base');
 
 test('HTTP timeout remains active until fetch settles', async () => {
   const originalFetch = global.fetch;
@@ -20,4 +21,34 @@ test('HTTP timeout remains active until fetch settles', async () => {
   } finally {
     global.fetch = originalFetch;
   }
+});
+
+test('withTimeout returns fast value and falls back on slow promise', async () => {
+  const fast = await withTimeout(Promise.resolve('ok'), 100, 'fallback');
+  assert.equal(fast, 'ok');
+
+  const slow = await withTimeout(new Promise(() => {}), 25, []);
+  assert.deepEqual(slow, []);
+});
+
+test('BaseProvider.streamsFromDetail extracts servers in parallel', async () => {
+  const p = new BaseProvider({ id: 'test', name: 'Test', prefix: 't_', referer: 'https://test.local/' });
+  p.extractStreamItem = async (ep) => {
+    await new Promise((r) => setTimeout(r, 40));
+    return { url: ep.m3u8 };
+  };
+  const detail = {
+    name: 'Test Movie',
+    type: 'movie',
+    servers: [
+      { serverName: 'S1', items: [{ name: 'Full', m3u8: 'https://a/1.m3u8' }] },
+      { serverName: 'S2', items: [{ name: 'Full', m3u8: 'https://a/2.m3u8' }] },
+      { serverName: 'S3', items: [{ name: 'Full', m3u8: 'https://a/3.m3u8' }] }
+    ]
+  };
+  const started = Date.now();
+  const streams = await p.streamsFromDetail(detail, {});
+  const elapsed = Date.now() - started;
+  assert.equal(streams.length, 3);
+  assert.ok(elapsed < 100, `expected parallel extraction (<100ms), got ${elapsed}ms`);
 });

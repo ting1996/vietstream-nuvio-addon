@@ -36,6 +36,10 @@ const CATALOG_DEFS = {
   k20: [
     { type: 'movie', id: 'k20-movie', name: 'Phim lẻ đa nguồn (K20)' },
     { type: 'series', id: 'k20-series', name: 'Phim bộ đa nguồn (K20)' }
+  ],
+  '4khdhub': [
+    { type: 'movie', id: '4khdhub-movies', name: 'Movies 4K (4KHDHub)' },
+    { type: 'series', id: '4khdhub-series', name: 'Series 4K (4KHDHub)' }
   ]
 };
 

@@ -177,10 +177,26 @@ router.get('/hls/seg', async (req, res) => {
   const origin = b64d(req.query.origin);
   if (!/^https?:/i.test(target)) return res.status(400).send('bad url');
   const mayBeImage = /\.(png|jpe?g|gif|webp)(\?|$)/i.test(target);
+  const ac = new AbortController();
+  res.on('close', () => {
+    if (!res.writableEnded) ac.abort();
+  });
   try {
+    if (req.method === 'HEAD' && !mayBeImage) {
+      const up = await fetch(target, {
+        method: 'HEAD',
+        headers: upstreamHeaders(ref, origin, req.headers.range),
+        redirect: 'follow',
+        signal: ac.signal
+      });
+      copyPassthroughHeaders(res, up);
+      return res.end();
+    }
+
     const up = await fetch(target, {
       headers: upstreamHeaders(ref, origin, mayBeImage ? undefined : req.headers.range),
-      redirect: 'follow'
+      redirect: 'follow',
+      signal: ac.signal
     });
     const ct = up.headers.get('content-type') || '';
     if (/mpegurl/i.test(ct) || /\.m3u8(\?|$)/i.test(target)) {
@@ -197,7 +213,15 @@ router.get('/hls/seg', async (req, res) => {
     const shouldProbe = mayBeImage || /^image\//i.test(ct);
     if (!shouldProbe) {
       copyPassthroughHeaders(res, up);
-      return Readable.fromWeb(up.body).pipe(res);
+      const stream = Readable.fromWeb(up.body);
+      res.on('close', () => {
+        if (!res.writableEnded) stream.destroy();
+      });
+      stream.on('error', () => {
+        if (!res.headersSent) res.status(502).end('upstream error');
+        else res.destroy();
+      });
+      return stream.pipe(res);
     }
 
     const reader = up.body.getReader();

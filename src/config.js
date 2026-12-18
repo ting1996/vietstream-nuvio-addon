@@ -106,7 +106,9 @@ const PROVIDERS = {
     domainsUrl: process.env.KHDHUB_DOMAINS_URL || 'https://cdn.jsdelivr.net/gh/phisher98/TVVVV@main/domains.json',
     referer: `${process.env.KHDHUB_SITE_URL || 'https://4khdhub.lol'}/`,
     enabled: ENABLED_LIST ? ENABLED_LIST.includes('4khdhub') : true,
-    proxy: false
+    // Link HubCloud worker bị khóa theo IP máy chủ -> đi qua /hls/seg với Range/HEAD
+    proxy: true,
+    proxyMode: 'direct'
   }
 };
 
@@ -119,7 +121,7 @@ const CONFIG = {
     process.env.USER_AGENT ||
     'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
   // Danh sách nguồn được bọc qua HLS proxy của addon ("*" = tất cả, "none" = không nguồn nào)
-  proxyProviders: csv('PROXY_PROVIDERS', ['nguonc', 'phim4k']),
+  proxyProviders: csv('PROXY_PROVIDERS', ['nguonc', 'phim4k', '4khdhub']),
   manifest: {
     id: 'community.vietstream',
     version: process.env.VERSION || '1.1.0',

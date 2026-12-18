@@ -114,6 +114,16 @@ test('extractHubCloudLinks normalizes Pixeldrain and filters dead/blocked hosts'
   );
 });
 
+test('extractHubCloudLinks percent-encodes spaces in MKV URLs', () => {
+  const html = `<a href="https://aws.amazon-in.workers.dev/123/The Dark Knight [Hindi].mkv">Download File [25 GB]</a>`;
+  const links = extractHubCloudLinks(html, { quality: '4K' });
+  assert.equal(links.length, 1);
+  assert.equal(
+    links[0].url,
+    'https://aws.amazon-in.workers.dev/123/The%20Dark%20Knight%20[Hindi].mkv'
+  );
+});
+
 test('buildManifest exposes 4KHDHub movie and series catalogs', () => {
   const manifest = buildManifest('https://example.com');
   const mCat = manifest.catalogs.find((c) => c.id === '4khdhub-movies');

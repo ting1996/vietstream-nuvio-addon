@@ -209,6 +209,10 @@ function extractHubCloudLinks(html, meta = {}) {
     }
 
     if (!server) return;
+    try {
+      href = new URL(href).href;
+    } catch {}
+    if (seen.has(href)) return;
     seen.add(href);
     results.push({
       server,
@@ -355,7 +359,7 @@ class KhdhubProvider extends BaseProvider {
   async resolveHubCloud(hubCloudUrl, meta) {
     if (!hubCloudUrl) return [];
     const fixedUrl = hubCloudUrl.replace(DEAD_HUBCLOUD_RE, 'hubcloud.ist');
-    return cached(`4kh:hc:${fixedUrl}`, 15 * 60 * 1000, async () => {
+    return cached(`4kh:hc:${fixedUrl}`, 5 * 60 * 1000, async () => {
       const redirectHtml = await getText(fixedUrl, {
         headers: { ...this.htmlHeaders, Referer: fixedUrl },
         timeout: 8000

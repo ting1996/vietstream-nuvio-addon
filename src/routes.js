@@ -79,8 +79,12 @@ function shouldProxy(providerId) {
 function wrapProxy(stream, baseUrl) {
   const pid = stream._providerId;
   if (stream.url && shouldProxy(pid)) {
+    const cfg = PROVIDERS[pid];
     const h = (stream.behaviorHints && stream.behaviorHints.proxyHeaders && stream.behaviorHints.proxyHeaders.request) || {};
-    stream.url = `${baseUrl}/hls/manifest.m3u8?url=${b64e(stream.url)}&ref=${b64e(h.Referer || '')}&origin=${b64e(h.Origin || '')}`;
+    const isDirectFile =
+      (cfg && cfg.proxyMode === 'direct') || /\.(mkv|mp4|avi|webm)(\?|$)/i.test(stream.url);
+    const endpoint = isDirectFile ? 'seg' : 'manifest.m3u8';
+    stream.url = `${baseUrl}/hls/${endpoint}?url=${b64e(stream.url)}&ref=${b64e(h.Referer || '')}&origin=${b64e(h.Origin || '')}`;
   }
   return stream;
 }

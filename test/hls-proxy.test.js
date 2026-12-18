@@ -105,3 +105,77 @@ test('GET /hls/seg strips fake PNG header and rewrites headers/content-length', 
     await new Promise((resolve) => upstream.close(resolve));
   }
 });
+
+test('GET and HEAD /hls/seg support Range requests for direct MKV files', async () => {
+  const mkvData = Buffer.concat([
+    Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0xa3, 0x42, 0x86, 0x81]),
+    Buffer.alloc(248, 0x55)
+  ]);
+
+  const upstream = http.createServer((req, res) => {
+    if (req.url === '/movie.mkv') {
+      if (req.method === 'HEAD') {
+        res.writeHead(200, {
+          'Content-Type': 'video/x-matroska',
+          'Content-Length': String(mkvData.length),
+          'Accept-Ranges': 'bytes'
+        });
+        res.end();
+        return;
+      }
+      const range = req.headers.range;
+      if (range === 'bytes=0-63') {
+        const slice = mkvData.subarray(0, 64);
+        res.writeHead(206, {
+          'Content-Type': 'video/x-matroska',
+          'Content-Length': String(slice.length),
+          'Content-Range': `bytes 0-63/${mkvData.length}`,
+          'Accept-Ranges': 'bytes'
+        });
+        res.end(slice);
+        return;
+      }
+      res.writeHead(200, {
+        'Content-Type': 'video/x-matroska',
+        'Content-Length': String(mkvData.length),
+        'Accept-Ranges': 'bytes'
+      });
+      res.end(mkvData);
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  await new Promise((resolve) => upstream.listen(0, '127.0.0.1', resolve));
+  const upPort = upstream.address().port;
+
+  const app = express();
+  app.use('/', router);
+  const proxyServer = http.createServer(app);
+  await new Promise((resolve) => proxyServer.listen(0, '127.0.0.1', resolve));
+  const proxyPort = proxyServer.address().port;
+
+  try {
+    const mkvTarget = `http://127.0.0.1:${upPort}/movie.mkv`;
+    const headRes = await fetch(`http://127.0.0.1:${proxyPort}/hls/seg?url=${b64e(mkvTarget)}&ref=&origin=`, {
+      method: 'HEAD'
+    });
+    assert.equal(headRes.status, 200);
+    assert.equal(headRes.headers.get('content-type'), 'video/x-matroska');
+    assert.equal(headRes.headers.get('accept-ranges'), 'bytes');
+    assert.equal(headRes.headers.get('content-length'), String(mkvData.length));
+
+    const rangeRes = await fetch(`http://127.0.0.1:${proxyPort}/hls/seg?url=${b64e(mkvTarget)}&ref=&origin=`, {
+      headers: { Range: 'bytes=0-63' }
+    });
+    assert.equal(rangeRes.status, 206);
+    assert.equal(rangeRes.headers.get('content-type'), 'video/x-matroska');
+    assert.equal(rangeRes.headers.get('content-range'), `bytes 0-63/${mkvData.length}`);
+    const body = Buffer.from(await rangeRes.arrayBuffer());
+    assert.deepEqual(body, mkvData.subarray(0, 64));
+  } finally {
+    await new Promise((resolve) => proxyServer.close(resolve));
+    await new Promise((resolve) => upstream.close(resolve));
+  }
+});

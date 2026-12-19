@@ -93,6 +93,7 @@ const PROVIDERS = {
     enabled: !!(process.env.XEM20_LOGIN && process.env.XEM20_PASSWORD) &&
       (ENABLED_LIST ? ENABLED_LIST.includes('xem20') : true),
     proxy: false,
+    neverProxy: true,
     authTimeout: parseInt(process.env.XEM20_AUTH_TIMEOUT, 10) || 12000,
     searchTimeout: parseInt(process.env.XEM20_SEARCH_TIMEOUT, 10) || 8000,
     detailTimeout: parseInt(process.env.XEM20_DETAIL_TIMEOUT, 10) || 10000,

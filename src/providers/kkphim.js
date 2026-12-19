@@ -1,39 +1,19 @@
 'use strict';
 
 const BaseProvider = require('./base');
+const { GENRE_MAP, parseGenreFilter } = require('../genres');
 const { getJson, stripHtml, mapImageUrl, parseEpNum, qualityFromText, cached } = require('../utils');
 const { CONFIG } = require('../config');
 
 // Nguồn KKphim — API công khai tại https://phimapi.com
 // Search items có sẵn imdb.id nên khớp IMDb ID trực tiếp, rất chính xác.
 
-const GENRE_MAP = {
-  'Hành Động': 'hanh-dong',
-  'Phiêu Lưu': 'phieu-luu',
-  'Hài Hước': 'hai-huoc',
-  'Cổ Trang': 'co-trang',
-  'Tâm Lý': 'tam-ly',
-  'Hình Sự': 'hinh-su',
-  'Chiến Tranh': 'chien-tranh',
-  'Võ Thuật': 'vo-thuat',
-  'Viễn Tưởng': 'vien-tuong',
-  'Khoa Học Viễn Tưởng': 'khoa-hoc-vien-tuong',
-  'Kinh Dị': 'kinh-di',
-  'Âm Nhạc': 'am-nhac',
-  'Thần Thoại': 'than-thoai',
-  'Tài Liệu': 'tai-lieu',
-  'Gia Đình': 'gia-dinh',
-  'Chính Kịch': 'chinh-kich',
-  'Bí Ẩn': 'bi-an',
-  'Học Đường': 'hoc-duong',
-  'Kinh Điển': 'kinh-dien',
-  'Tình Cảm': 'tinh-cam',
-  'Hoạt Hình': 'hoat-hinh',
-  'Thể Thao': 'the-thao'
-};
-
 // Các danh mục catalog của KKphim -> endpoint
 const CATALOG_ENDPOINTS = {
+  'popular-movie': { path: '/v1/api/danh-sach/phim-chieu-rap', type: 'movie' },
+  'trending-movie': { path: '/v1/api/danh-sach/phim-le', type: 'movie', sortField: 'modified.time', sortType: 'desc' },
+  'popular-series': { path: '/v1/api/danh-sach/phim-bo', type: 'series', sortField: 'year', sortType: 'desc' },
+  'trending-series': { path: '/v1/api/danh-sach/phim-bo', type: 'series', sortField: 'modified.time', sortType: 'desc' },
   'phim-le': { path: '/v1/api/danh-sach/phim-le', type: 'movie' },
   'chieu-rap': { path: '/v1/api/danh-sach/phim-chieu-rap', type: 'movie' },
   'long-tieng-le': { path: '/v1/api/danh-sach/phim-le', type: 'movie', sortLang: 'long-tieng' },
@@ -105,10 +85,17 @@ class KKphimProvider extends BaseProvider {
     if (!ep) return [];
 
     const params = new URLSearchParams({ page: String(page), limit: '20' });
+    if (ep.sortField) {
+      params.set('sort_field', ep.sortField);
+      params.set('sort_type', ep.sortType || 'desc');
+    }
     if (ep.sortLang) params.set('sort_lang', ep.sortLang);
     if (ep.country) params.set('country', ep.country);
     if (extra.genre) {
-      params.set('category', GENRE_MAP[extra.genre] || String(extra.genre).toLowerCase().replace(/\s+/g, '-'));
+      const gf = parseGenreFilter(extra.genre);
+      if (gf.kind === 'lang') params.set('sort_lang', gf.value);
+      else if (gf.kind === 'country') params.set('country', gf.value);
+      else params.set('category', gf.value);
     }
     const data = await this.request(`${this.cfg.apiUrl}${ep.path}?${params.toString()}`);
     const items = (data && data.data && data.data.items) || [];

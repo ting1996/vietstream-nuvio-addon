@@ -36,7 +36,7 @@ Nguồn nào chết/không truy cập được **tự động bỏ qua**, không
 - **Streams theo IMDb ID** — Nuvio mở bất kỳ phim nào (tt…), addon tra tên phim qua Cinemeta rồi tìm trên các nguồn Việt.
 - **Chấm điểm khớp thông minh** — ưu tiên IMDb ID trùng > tên gốc khớp tuyệt đối > khớp một phần, kèm kiểm tra năm sản xuất và số mùa ("Phần N") để tránh nhầm phim bộ nhiều mùa.
 - **Ghi nhãn audio** — mỗi stream ghi rõ `Vietsub / Lồng Tiếng / Thuyết Minh / Song Ngữ` + chất lượng (HD/FHD/4K) để phân biệt ngay trong danh sách stream.
-- **Catalog cho Discover** — Phim lẻ, Phim bộ, Chiếu rạp, Hoạt hình, 4K…; K20 bổ sung catalog đa nguồn và tìm kiếm riêng.
+- **Catalog cho Discover** — 4 danh mục tổng hợp từ mọi nguồn đang bật: **Popular · Phim lẻ**, **Trending · Phim lẻ**, **Popular · Phim bộ**, **Trending · Phim bộ**; hỗ trợ lọc **24 thể loại (gồm Lồng Tiếng, Phim Việt)**, tìm kiếm và phân trang.
 - **Xem20 đăng nhập tùy chọn** — giữ cookie/CSRF ở server, trả direct `downfshare` play URL; không proxy video qua Render để bảo vệ quota.
 - **Tìm kiếm** — gõ tên phim (tiếng Việt không dấu hoặc tiếng Anh) là tìm được trên tất cả nguồn.
 - **Meta + danh sách tập** — mở phim từ catalog có đầy đủ poster, mô tả, danh sách tập để xem tiếp.
@@ -88,6 +88,13 @@ docker build -t vietstream-addon .
 docker run -d -p 7001:7001 --name vietstream vietstream-addon
 ```
 
+## 🔁 CI (GitHub Actions)
+
+Repo có sẵn 2 workflow trong `.github/workflows/`:
+
+- **`ci.yml`** — chạy syntax check + `npm test` trên Node **20** & **22** cho mọi PR/push vào `main`.
+- **`e2e.yml`** — workflow chạy tay (**Actions → Live Nuvio E2E → Run workflow**), cài `ffmpeg`/`ffprobe` và chạy `npm run test:e2e`. Có thể thêm tùy chọn secrets `XEM20_LOGIN` & `XEM20_PASSWORD` trên GitHub để test kèm Xem20.
+
 ## ⚙️ Biến môi trường
 
 | Biến | Mặc định | Ý nghĩa |
@@ -126,9 +133,9 @@ Xem20 phát trực tiếp từ `dl.downfshare.top`; addon không relay video qua
 | `GET /stream/movie/{tt…}.json` | Streams cho phim lẻ |
 | `GET /stream/series/{tt…}:{season}:{episode}.json` | Streams cho tập phim bộ |
 | `GET /stream/movie/kk_{slug}.json` | Stream trực tiếp theo ID nguồn (`kk_`, `k20_`, `x20_`, `op_`, `nc_`, `vn_`, `p4k_`, `tp_`) |
-| `GET /catalog/{type}/{catalog}.json` | Catalog (VD `catalog/movie/kkphim-phim-le.json`) |
+| `GET /catalog/movie/vietstream-popular-movie.json` | Catalog gộp mọi nguồn (`vietstream-popular-movie`, `vietstream-trending-movie`, `vietstream-popular-series`, `vietstream-trending-series`) |
 | `GET /catalog/{type}/{catalog}/genre=X&skip=20.json` | Lọc thể loại / phân trang |
-| `GET /catalog/{type}/{catalog}/search=…json` | Tìm kiếm |
+| `GET /catalog/{type}/{catalog}/search=…json` | Tìm kiếm gộp mọi nguồn |
 | `GET /meta/{type}/{prefix}_{slug}.json` | Chi tiết phim + danh sách tập |
 | `GET /hls/manifest.m3u8?url=…&ref=…` | HLS proxy (m3u8) |
 | `GET /hls/seg?url=…&ref=…` | HLS proxy (segment/key) |

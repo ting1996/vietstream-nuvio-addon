@@ -1,6 +1,7 @@
 'use strict';
 
 const BaseProvider = require('./base');
+const { parseGenreFilter } = require('../genres');
 const { stripHtml, mapImageUrl, cached, extractUrlParam, getText } = require('../utils');
 const { CONFIG } = require('../config');
 
@@ -10,8 +11,16 @@ const { CONFIG } = require('../config');
 class Phim4kProvider extends BaseProvider {
   normalizeItem(item, fallbackType = 'movie') {
     let type = fallbackType;
+    const epCurr = String(item.episode_current || '');
     if (item.type === 'single' || item.tmdb?.type === 'movie') type = 'movie';
-    else if (['series', 'hoathinh', 'tvshows'].includes(item.type) || item.tmdb?.type === 'series') type = 'series';
+    else if (
+      ['series', 'hoathinh', 'tvshows'].includes(item.type) ||
+      item.tmdb?.type === 'series' ||
+      parseInt(item.episode_total, 10) > 1 ||
+      (/t[aậ]p/i.test(epCurr) && !/full/i.test(epCurr))
+    ) {
+      type = 'series';
+    }
     return {
       slug: item.slug,
       name: item.name,
@@ -51,13 +60,34 @@ class Phim4kProvider extends BaseProvider {
   }
 
   async listCatalog(kind, extra = {}) {
+    const k = String(kind || '');
     const page = Math.max(1, Math.floor((parseInt(extra.skip, 10) || 0) / 20) + 1);
     if (extra.search) return (await this.search(extra.search)).map((i) => this.toMeta(i));
-    const path = kind === 'phim-bo' ? 'phim-bo' : 'phim-le';
-    const type = kind === 'phim-bo' ? 'series' : 'movie';
-    const data = await this.request(`${this.cfg.apiUrl}/danh-sach/${path}?page=${page}&limit=20`);
-    const items = (data && data.items) || (data && data.data && data.data.items) || [];
-    return items.map((i) => this.toMeta(this.normalizeItem(i, type)));
+    const type = /series|phim-bo/.test(k) ? 'series' : 'movie';
+    const gf = parseGenreFilter(extra.genre);
+    let url;
+    if (gf) {
+      if (gf.kind === 'country') {
+        url = `${this.cfg.apiUrl}/quoc-gia/${encodeURIComponent(gf.value)}?page=${page}&limit=20`;
+      } else if (gf.kind === 'lang') {
+        const path = type === 'series' ? 'phim-bo' : 'phim-le';
+        url = `${this.cfg.apiUrl}/danh-sach/${path}?page=${page}&limit=20`;
+      } else {
+        url = `${this.cfg.apiUrl}/the-loai/${encodeURIComponent(gf.value)}?page=${page}&limit=20`;
+      }
+    } else if (k.startsWith('trending')) {
+      url = `${this.cfg.apiUrl}/danh-sach/phim-moi-cap-nhat?page=${page}&limit=24`;
+    } else {
+      const path = type === 'series' ? 'phim-bo' : 'phim-le';
+      url = `${this.cfg.apiUrl}/danh-sach/${path}?page=${page}&limit=20`;
+    }
+    const data = await this.request(url);
+    let items = ((data && data.items) || (data && data.data && data.data.items) || [])
+      .map((i) => this.normalizeItem(i, type));
+    if (gf && gf.kind === 'lang') {
+      items = items.filter((i) => /l[oồ]ng\s*ti[eế]ng/i.test(i.lang || ''));
+    }
+    return items.map((i) => this.toMeta(i));
   }
 
   async detail(slug) {

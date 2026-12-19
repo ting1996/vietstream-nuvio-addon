@@ -15,6 +15,32 @@ const PNG_SIG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const PNG_IEND = Buffer.from([0x49, 0x45, 0x4e, 0x44]);
 const TS_PACKET_SIZE = 188;
 const MAX_PROBE_BYTES = 16384;
+const PROXY_TIMEOUT_MS = parseInt(process.env.PROXY_TIMEOUT, 10) || 15000;
+const MAX_MANIFEST_BYTES = 2 * 1024 * 1024;
+
+async function readTextLimited(res, maxBytes) {
+  if (!res.body) return '';
+  const reader = res.body.getReader();
+  const chunks = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (value && value.length > 0) {
+        total += value.length;
+        if (total > maxBytes) {
+          reader.cancel().catch(() => {});
+          throw new Error('manifest too large');
+        }
+        chunks.push(Buffer.from(value));
+      }
+    }
+    return Buffer.concat(chunks, total).toString('utf8');
+  } finally {
+    reader.cancel().catch(() => {});
+  }
+}
 
 /**
  * Find the byte offset of the first MPEG-TS sync byte (0x47) after a fake
@@ -101,9 +127,11 @@ function b64d(s) {
 
 function getBaseUrl(req) {
   if (process.env.PROXY_URL) return process.env.PROXY_URL.replace(/\/+$/, '');
-  const proto = req.headers['x-forwarded-proto'] || req.protocol || 'http';
-  const host = req.headers['x-forwarded-host'] || req.get('host') || `localhost:${CONFIG.port}`;
-  return `${proto}://${host}`;
+  const rawProto = String(req.headers['x-forwarded-proto'] || req.protocol || 'http').split(',')[0].trim().toLowerCase();
+  const proto = rawProto === 'https' || rawProto === 'http' ? rawProto : 'http';
+  const rawHost = String(req.headers['x-forwarded-host'] || req.get('host') || `localhost:${CONFIG.port}`).split(',')[0];
+  const host = rawHost.replace(/[\r\n\s]/g, '');
+  return `${proto}://${host || `localhost:${CONFIG.port}`}`;
 }
 
 function upstreamHeaders(ref, origin, range) {
@@ -114,8 +142,24 @@ function upstreamHeaders(ref, origin, range) {
   return h;
 }
 
-function proxify(base, target, ref, origin, isManifest) {
-  return `${base}/hls/${isManifest ? 'manifest.m3u8' : 'seg'}?url=${b64e(target)}&ref=${b64e(ref)}&origin=${b64e(origin)}`;
+const SAFE_SEG_EXTS = new Set(['ts', 'm4s', 'mp4', 'm4a', 'm4v', 'aac', 'vtt']);
+
+function segmentEndpoint(targetUrl, isKey = false) {
+  if (isKey) return 'seg';
+  try {
+    const pathname = new URL(targetUrl).pathname;
+    const dot = pathname.lastIndexOf('.');
+    if (dot >= 0) {
+      const ext = pathname.slice(dot + 1).toLowerCase();
+      if (SAFE_SEG_EXTS.has(ext)) return `seg.${ext}`;
+    }
+  } catch { /* fallback below */ }
+  return 'seg.ts';
+}
+
+function proxify(base, target, ref, origin, isManifest, isKey = false) {
+  const endpoint = isManifest ? 'manifest.m3u8' : segmentEndpoint(target, isKey);
+  return `${base}/hls/${endpoint}?url=${b64e(target)}&ref=${b64e(ref)}&origin=${b64e(origin)}`;
 }
 
 function resolveUrl(base, u) {
@@ -134,9 +178,10 @@ function rewriteM3u8(text, targetUrl, ref, origin, base) {
       const t = line.trim();
       if (!t) return line;
       if (t.startsWith('#')) {
+        const isKey = /^#EXT-X-KEY:/i.test(t);
         return line.replace(/URI="([^"]+)"/g, (m, uri) => {
           const abs = resolveUrl(targetUrl, uri);
-          return abs ? `URI="${proxify(base, abs, ref, origin, /\.m3u8(\?|$)/i.test(uri))}"` : m;
+          return abs ? `URI="${proxify(base, abs, ref, origin, /\.m3u8(\?|$)/i.test(uri), isKey)}"` : m;
         });
       }
       const abs = resolveUrl(targetUrl, t);
@@ -152,10 +197,19 @@ router.get('/hls/manifest.m3u8', async (req, res) => {
   const ref = b64d(req.query.ref);
   const origin = b64d(req.query.origin);
   if (!/^https?:/i.test(target)) return res.status(400).send('bad url');
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(new Error('proxy timeout')), PROXY_TIMEOUT_MS);
+  res.on('close', () => {
+    if (!res.writableEnded) ac.abort();
+  });
   try {
-    const up = await fetch(target, { headers: upstreamHeaders(ref, origin, req.headers.range), redirect: 'follow' });
+    const up = await fetch(target, {
+      headers: upstreamHeaders(ref, origin, req.headers.range),
+      redirect: 'follow',
+      signal: ac.signal
+    });
     const ct = up.headers.get('content-type') || '';
-    const text = await up.text();
+    const text = await readTextLimited(up, MAX_MANIFEST_BYTES);
     if (!text.trim().startsWith('#EXTM3U')) {
       // upstream trả về thứ không phải playlist -> trả nguyên bản
       res.status(up.status);
@@ -165,12 +219,16 @@ router.get('/hls/manifest.m3u8', async (req, res) => {
     res.set('Content-Type', 'application/vnd.apple.mpegurl');
     res.set('Cache-Control', 'no-cache');
     res.send(rewriteM3u8(text, up.url || target, ref, origin, base));
-  } catch {
-    res.status(502).send('upstream error');
+  } catch (err) {
+    if (!res.headersSent) {
+      res.status(502).send(err && err.message === 'manifest too large' ? 'manifest too large' : 'upstream error');
+    }
+  } finally {
+    clearTimeout(timer);
   }
 });
 
-router.get('/hls/seg', async (req, res) => {
+router.get(['/hls/seg', '/hls/seg.:ext'], async (req, res) => {
   const base = getBaseUrl(req);
   const target = b64d(req.query.url);
   const ref = b64d(req.query.ref);
@@ -178,6 +236,7 @@ router.get('/hls/seg', async (req, res) => {
   if (!/^https?:/i.test(target)) return res.status(400).send('bad url');
   const mayBeImage = /\.(png|jpe?g|gif|webp)(\?|$)/i.test(target);
   const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(new Error('proxy timeout')), PROXY_TIMEOUT_MS);
   res.on('close', () => {
     if (!res.writableEnded) ac.abort();
   });
@@ -189,6 +248,7 @@ router.get('/hls/seg', async (req, res) => {
         redirect: 'follow',
         signal: ac.signal
       });
+      clearTimeout(timer);
       copyPassthroughHeaders(res, up);
       return res.end();
     }
@@ -198,10 +258,11 @@ router.get('/hls/seg', async (req, res) => {
       redirect: 'follow',
       signal: ac.signal
     });
+    clearTimeout(timer);
     const ct = up.headers.get('content-type') || '';
     if (/mpegurl/i.test(ct) || /\.m3u8(\?|$)/i.test(target)) {
       // playlist biến thể lọt vào seg -> rewrite luôn
-      const text = await up.text();
+      const text = await readTextLimited(up, MAX_MANIFEST_BYTES);
       res.set('Content-Type', 'application/vnd.apple.mpegurl');
       return res.send(rewriteM3u8(text, up.url || target, ref, origin, base));
     }
@@ -260,9 +321,14 @@ router.get('/hls/seg', async (req, res) => {
 
     copyPassthroughHeaders(res, up);
     pipeStream(res, headBuf, reader);
-  } catch {
-    if (!res.headersSent) res.status(502).end('upstream error');
-    else res.destroy();
+  } catch (err) {
+    if (!res.headersSent) {
+      res.status(502).end(err && err.message === 'manifest too large' ? 'manifest too large' : 'upstream error');
+    } else {
+      res.destroy();
+    }
+  } finally {
+    clearTimeout(timer);
   }
 });
 

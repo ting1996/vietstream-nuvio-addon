@@ -1,6 +1,7 @@
 'use strict';
 
 const BaseProvider = require('./base');
+const { parseGenreFilter } = require('../genres');
 const { getJson, stripHtml, mapImageUrl, cached, extractUrlParam } = require('../utils');
 
 // Nguồn OPhim — format API /v1/api của mã nguồn OPhim (ophim1.cc, ophim.live và các site chạy mã nguồn này).
@@ -51,11 +52,31 @@ class OphimProvider extends BaseProvider {
   }
 
   async listCatalog(kind, extra = {}) {
+    const k = String(kind || '');
     const page = Math.max(1, Math.floor((parseInt(extra.skip, 10) || 0) / 20) + 1);
     if (extra.search) return (await this.search(extra.search)).map((i) => this.toMeta(i));
-    const path = kind === 'phim-bo' ? 'phim-bo' : 'phim-le';
-    const type = kind === 'phim-bo' ? 'series' : 'movie';
-    const data = await this.request(`${this.cfg.apiUrl}/v1/api/danh-sach/${path}?page=${page}&limit=20`);
+    const type = /series|phim-bo/.test(k) ? 'series' : 'movie';
+    const gf = parseGenreFilter(extra.genre);
+    let url;
+    if (gf) {
+      if (gf.kind === 'country') {
+        url = `${this.cfg.apiUrl}/v1/api/quoc-gia/${encodeURIComponent(gf.value)}?page=${page}&limit=20`;
+      } else if (gf.kind === 'lang') {
+        const path = type === 'series' ? 'phim-bo' : 'phim-le';
+        url = `${this.cfg.apiUrl}/v1/api/danh-sach/${path}?page=${page}&limit=20&sort_lang=${encodeURIComponent(gf.value)}`;
+      } else {
+        url = `${this.cfg.apiUrl}/v1/api/the-loai/${encodeURIComponent(gf.value)}?page=${page}&limit=20`;
+      }
+    } else {
+      const path = type === 'series' ? 'phim-bo' : 'phim-le';
+      const params = new URLSearchParams({ page: String(page), limit: '20' });
+      if (k.startsWith('trending')) {
+        params.set('sort_field', 'modified.time');
+        params.set('sort_type', 'desc');
+      }
+      url = `${this.cfg.apiUrl}/v1/api/danh-sach/${path}?${params.toString()}`;
+    }
+    const data = await this.request(url);
     const items = (data && data.data && data.data.items) || (data && data.items) || [];
     return items.map((i) => this.toMeta(this.normalizeItem(i, type)));
   }

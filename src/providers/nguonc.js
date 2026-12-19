@@ -1,6 +1,7 @@
 'use strict';
 
 const BaseProvider = require('./base');
+const { parseGenreFilter } = require('../genres');
 const { getJson, getText, stripHtml, mapImageUrl, cached, parseEpNum } = require('../utils');
 
 // Nguồn NguonC — API công khai https://phim.nguonc.com/api
@@ -72,14 +73,27 @@ class NguoncProvider extends BaseProvider {
   }
 
   async listCatalog(kind, extra = {}) {
+    const k = String(kind || '');
+    const isSeries = /series|phim-bo/.test(k);
     const page = Math.max(1, Math.floor((parseInt(extra.skip, 10) || 0) / 10) + 1);
     if (extra.search) return (await this.search(extra.search)).map((i) => this.toMeta(i));
+    const gf = parseGenreFilter(extra.genre);
     let path = '/films/danh-sach/phim-le';
-    if (kind === 'phim-bo') path = '/films/danh-sach/phim-bo';
-    else if (kind === 'moi') path = '/films/phim-moi-cap-nhat';
+    if (gf) {
+      if (gf.kind === 'country') path = `/films/quoc-gia/${encodeURIComponent(gf.value)}`;
+      else if (gf.kind === 'lang') path = isSeries ? '/films/danh-sach/phim-bo' : '/films/danh-sach/phim-le';
+      else path = `/films/the-loai/${encodeURIComponent(gf.value)}`;
+    } else if (k.startsWith('trending') || k === 'moi') {
+      path = '/films/phim-moi-cap-nhat';
+    } else if (k === 'phim-bo' || k === 'popular-series') {
+      path = '/films/danh-sach/phim-bo';
+    }
     const data = await this.request(`${this.cfg.apiUrl}${path}?page=${page}`);
-    const items = (data && data.items) || [];
-    return items.map((i) => this.toMeta(toMetaItem(i)));
+    let items = ((data && data.items) || []).map(toMetaItem);
+    if (gf && gf.kind === 'lang') {
+      items = items.filter((i) => /l[oồ]ng\s*ti[eế]ng/i.test(i.lang || ''));
+    }
+    return items.map((i) => this.toMeta(i));
   }
 
   async detail(slug) {

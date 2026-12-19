@@ -47,6 +47,11 @@ class TophimProvider extends BaseProvider {
     });
   }
 
+  async listCatalog(kind, extra = {}) {
+    if (extra.search) return (await this.search(extra.search)).map((i) => this.toMeta(i));
+    return [];
+  }
+
   async detail(slug) {
     return cached(`tp:detail:${slug}`, 60 * 60 * 1000, async () => {
       const html = await getText(`${this.cfg.apiUrl}/phim/${encodeURIComponent(slug)}`, {

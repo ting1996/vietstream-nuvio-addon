@@ -112,8 +112,9 @@ class K20Provider extends BaseProvider {
   }
 
   async listCatalog(kind, extra = {}) {
-    const type = kind === 'series' ? 'series' : 'movie';
+    const type = /series/.test(String(kind || '')) ? 'series' : 'movie';
     if (extra.search) return (await this.searchType(extra.search, type)).map((item) => this.toMeta(item));
+    if (extra.genre) return [];
 
     const results = await Promise.allSettled(
       this.catalogIds(type).map((catalogId) => this.fetchCatalog(type, catalogId, extra))

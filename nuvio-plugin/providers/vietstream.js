@@ -438,24 +438,26 @@ async function nguoncStreams(info, type, season, episode) {
     if (!m || (!m.name && !m.slug)) continue;
     var isMovie = !(parseInt(m.total_episodes, 10) > 1 || (m.current_episode && !/full/i.test(String(m.current_episode))));
     var epNum = isMovie ? null : episode;
-    var streams = [];
     var servers = m.episodes || [];
-    for (var i = 0; i < servers.length; i++) {
-      var server = servers[i];
-      var ep = pickEpisode(server.items || [], epNum, isMovie);
-      if (!ep) continue;
-      var audio = detectAudio(server.server_name, detectAudio(m.language, 'Vietsub'));
-      var url = ep.m3u8 || null;
-      if (!url && ep.embed) url = await extractStreamC(ep.embed, referer);
-      if (!url) continue;
-      streams.push(
-        makeStream(
+    var serverResults = await Promise.allSettled(
+      servers.map(async function (server) {
+        var ep = pickEpisode(server.items || [], epNum, isMovie);
+        if (!ep) return null;
+        var audio = detectAudio(server.server_name, detectAudio(m.language, 'Vietsub'));
+        var url = ep.m3u8 || null;
+        if (!url && ep.embed) url = await extractStreamC(ep.embed, referer);
+        if (!url) return null;
+        return makeStream(
           'NguonC', referer, m.name,
           isMovie ? ep.name || 'Full' : 'Tập ' + (epNum || 1),
           audio, m.quality || 'HD', url
-        )
-      );
-    }
+        );
+      })
+    );
+    var streams = [];
+    serverResults.forEach(function (r) {
+      if (r.status === 'fulfilled' && r.value) streams.push(r.value);
+    });
     if (streams.length) return streams;
   }
   return [];
@@ -489,7 +491,7 @@ async function vnstreamStreams(info, type, season, episode) {
 
   var searchResults = await Promise.all(
     info.titles.map(function (t) {
-      return fetchJson(api + '/movies/search?q=' + encodeURIComponent(t), headers);
+      return fetchJson(api + '/movies/search?keyword=' + encodeURIComponent(t), headers);
     })
   );
   var items = [];
@@ -524,22 +526,29 @@ async function vnstreamStreams(info, type, season, episode) {
   if (!pool.length) return [];
 
   var sorted = pool.slice().sort(function (a, b) { return serverScore(a.server) - serverScore(b.server); });
-  var streams = [];
+  var picked = [];
   var usedServers = {};
-  for (var i = 0; i < sorted.length && streams.length < 3; i++) {
+  for (var i = 0; i < sorted.length && picked.length < 3; i++) {
     var ep = sorted[i];
     if (usedServers[ep.server]) continue;
     usedServers[ep.server] = true;
-    var url = await vnstreamWatch(site, referer, headers, movie.slug, ep.id);
-    if (!url) continue;
-    streams.push(
-      makeStream(
+    picked.push(ep);
+  }
+  var watchResults = await Promise.allSettled(
+    picked.map(async function (ep) {
+      var url = await vnstreamWatch(site, referer, headers, movie.slug, ep.id);
+      if (!url) return null;
+      return makeStream(
         'VnStream', referer, movie.name,
         isMovie ? 'Full' : 'Tập ' + (parseEpNum(ep.name) || episode),
         detectAudio(ep.server, 'Vietsub'), 'HD', url
-      )
-    );
-  }
+      );
+    })
+  );
+  var streams = [];
+  watchResults.forEach(function (r) {
+    if (r.status === 'fulfilled' && r.value) streams.push(r.value);
+  });
   return streams;
 }
 
@@ -613,30 +622,32 @@ async function phim4kStreams(info, type, season, episode) {
     var isMovie = detail.type !== 'series';
 
     // embed streamvsmov cần giải mã baseUrl + videoHash -> master.m3u8
-    var streams = [];
     var servers = detail.servers;
     var epNum = isMovie ? null : episode;
-    for (var i = 0; i < servers.length; i++) {
-      var server = servers[i];
-      var ep = pickEpisode(server.items, epNum, isMovie);
-      if (!ep) continue;
-      var url = ep.m3u8 || null;
-      if (!url && ep.embed) {
-        var inner = extractUrlParam(ep.embed);
-        if (inner) url = inner;
-        else url = await resolveVsmovEmbed(ep.embed, referer);
-      }
-      if (!url) continue;
-      streams.push(
-        makeStream(
+    var serverResults = await Promise.allSettled(
+      servers.map(async function (server) {
+        var ep = pickEpisode(server.items, epNum, isMovie);
+        if (!ep) return null;
+        var url = ep.m3u8 || null;
+        if (!url && ep.embed) {
+          var inner = extractUrlParam(ep.embed);
+          if (inner) url = inner;
+          else url = await resolveVsmovEmbed(ep.embed, referer);
+        }
+        if (!url) return null;
+        return makeStream(
           'Phim4K', referer, detail.name,
           isMovie ? ep.name || 'Full' : 'Tập ' + (epNum || 1),
           detectAudio(server.serverName, detectAudio(detail.lang, 'Vietsub')),
           qualityFromText(ep.filename || ep.name, detail.quality),
           url
-        )
-      );
-    }
+        );
+      })
+    );
+    var streams = [];
+    serverResults.forEach(function (r) {
+      if (r.status === 'fulfilled' && r.value) streams.push(r.value);
+    });
     if (streams.length) return streams;
   }
   return [];
@@ -680,14 +691,37 @@ function tophimParsePage(html) {
   var hasNumbered = servers.some(function (s) {
     return s.items.some(function (e) { return /tập|\d/.test(e.name) && !/full/i.test(e.name); });
   });
+  var qm = t.match(/\b(4K|2160P|1080P|HD)\b/i);
   return {
     name: tm ? tm[1].trim() : '',
     originalName: tm && tm[2] ? tm[2].trim() : '',
     year: tm ? parseInt(tm[3], 10) : null,
-    quality: /\b(4K|2160P|1080P|HD)\b/i.test(t) ? 'HD' : 'HD',
+    quality: qm ? qm[1].toUpperCase() : 'HD',
     type: hasNumbered && count > 1 ? 'series' : 'movie',
     servers: servers
   };
+}
+
+async function tophimFetchSlug(site, referer, headers, slug, epNum, isMovie) {
+  var html = await fetchText(site + '/phim/' + encodeURIComponent(slug), headers);
+  if (!html) return [];
+  var d = tophimParsePage(html);
+  if (!d) return [];
+  var streams = [];
+  for (var i = 0; i < d.servers.length; i++) {
+    var server = d.servers[i];
+    var ep = pickEpisode(server.items, epNum, isMovie);
+    if (!ep || !ep.m3u8) continue;
+    streams.push(
+      makeStream(
+        'Tophim', referer, d.name,
+        isMovie ? ep.name || 'Full' : 'Tập ' + (epNum || 1),
+        detectAudio(server.serverName, 'Vietsub'),
+        d.quality, ep.m3u8
+      )
+    );
+  }
+  return streams;
 }
 
 async function tophimStreams(info, type, season, episode) {
@@ -696,13 +730,18 @@ async function tophimStreams(info, type, season, episode) {
   var headers = { 'User-Agent': UA, Referer: referer };
   var isMovie = type !== 'tv';
   var epNum = isMovie ? null : parseInt(episode, 10) || 1;
+  var tried = {};
 
   // 1) fast path: slug theo TMDB id (movie-872586 / tv-1396-1)
-  var slugs = [];
   if (info.tmdbId) {
-    slugs.push(isMovie ? 'movie-' + info.tmdbId : 'tv-' + info.tmdbId + '-' + (parseInt(season, 10) || 1));
+    var fastSlug = isMovie ? 'movie-' + info.tmdbId : 'tv-' + info.tmdbId + '-' + (parseInt(season, 10) || 1);
+    tried[fastSlug] = true;
+    var fastStreams = await tophimFetchSlug(site, referer, headers, fastSlug, epNum, isMovie);
+    if (fastStreams.length) return fastStreams;
   }
-  // 2) dự phòng: search suggestions -> slug
+
+  // 2) dự phòng: search suggestions -> rankCandidates -> slug
+  var items = [];
   try {
     var results = await Promise.all(
       info.titles.map(function (t) {
@@ -712,32 +751,21 @@ async function tophimStreams(info, type, season, episode) {
     results.forEach(function (d) {
       var arr = (d && d.movies) || [];
       arr.forEach(function (mv) {
-        if (mv && mv.slug && slugs.indexOf(mv.slug) < 0) slugs.push(mv.slug);
+        if (mv && mv.slug && !tried[mv.slug]) {
+          items.push({
+            slug: mv.slug,
+            name: mv.title,
+            originalName: mv.original_title,
+            year: mv.year
+          });
+        }
       });
     });
   } catch (e) { /* ignore */ }
 
-  for (var c = 0; c < slugs.length; c++) {
-    var html = await fetchText(site + '/phim/' + encodeURIComponent(slugs[c]), {
-      headers: headers
-    });
-    if (!html) continue;
-    var d = tophimParsePage(html);
-    if (!d) continue;
-    var streams = [];
-    for (var i = 0; i < d.servers.length; i++) {
-      var server = d.servers[i];
-      var ep = pickEpisode(server.items, epNum, isMovie);
-      if (!ep || !ep.m3u8) continue;
-      streams.push(
-        makeStream(
-          'Tophim', referer, d.name,
-          isMovie ? ep.name || 'Full' : 'Tập ' + (epNum || 1),
-          detectAudio(server.serverName, 'Vietsub'),
-          d.quality, ep.m3u8
-        )
-      );
-    }
+  var cands = rankCandidates(items, info.titles, info.year, season, !isMovie);
+  for (var c = 0; c < cands.length; c++) {
+    var streams = await tophimFetchSlug(site, referer, headers, cands[c].slug, epNum, isMovie);
     if (streams.length) return streams;
   }
   return [];

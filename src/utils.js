@@ -1,16 +1,59 @@
 'use strict';
 
+const { AsyncLocalStorage } = require('node:async_hooks');
 const { CONFIG } = require('./config');
 
-// ---------- HTTP ----------
+// ---------- Request context & HTTP ----------
+
+const _reqCtx = new AsyncLocalStorage();
+
+function runWithRequestContext(ctx, fn) {
+  return _reqCtx.run(ctx, fn);
+}
+
+function getRequestContext() {
+  return _reqCtx.getStore() || null;
+}
+
+function recordTransport(ok) {
+  const ctx = getRequestContext();
+  if (!ctx) return;
+  if (ok) ctx.networkOk = (ctx.networkOk || 0) + 1;
+  else ctx.networkErr = (ctx.networkErr || 0) + 1;
+}
+
+function linkAbortSignals(controller, signals) {
+  const cleanups = [];
+  for (const sig of signals) {
+    if (!sig) continue;
+    if (sig.aborted) {
+      controller.abort(sig.reason);
+      break;
+    }
+    const onAbort = () => controller.abort(sig.reason);
+    sig.addEventListener('abort', onAbort, { once: true });
+    cleanups.push(() => sig.removeEventListener('abort', onAbort));
+  }
+  return () => {
+    for (const fn of cleanups) fn();
+  };
+}
 
 async function fetchWithTimeout(url, opts = {}, timeoutMs = CONFIG.timeout) {
   const ctrl = new AbortController();
-  const t = setTimeout(() => ctrl.abort(), timeoutMs);
+  const ctx = getRequestContext();
+  const cleanupSignals = linkAbortSignals(ctrl, [ctx && ctx.signal, opts.signal]);
+  const t = setTimeout(() => ctrl.abort(new Error('timeout')), timeoutMs);
   try {
-    return await fetch(url, { redirect: 'follow', ...opts, signal: ctrl.signal });
+    const res = await fetch(url, { redirect: 'follow', ...opts, signal: ctrl.signal });
+    recordTransport(res.status < 500);
+    return res;
+  } catch (err) {
+    recordTransport(false);
+    throw err;
   } finally {
     clearTimeout(t);
+    cleanupSignals();
   }
 }
 
@@ -122,9 +165,11 @@ function m3u8FromText(text) {
   return m ? m[0] : null;
 }
 
-// ---------- Cache in-memory với TTL ----------
+// ---------- Cache in-memory LRU với TTL + dedup request đang chạy ----------
 
+let _maxCacheEntries = parseInt(process.env.CACHE_MAX_ENTRIES, 10) || 800;
 const _cache = new Map();
+const _inflight = new Map();
 
 function getCache(key) {
   const hit = _cache.get(key);
@@ -133,28 +178,59 @@ function getCache(key) {
     _cache.delete(key);
     return null;
   }
+  _cache.delete(key);
+  _cache.set(key, hit);
   return hit.value;
 }
 
 function setCache(key, value, ttlMs) {
   if (value === null || value === undefined) return;
   const now = Date.now();
-  if (_cache.size > 800) {
-    for (const [k, v] of _cache) if (v.exp <= now) _cache.delete(k);
-  }
+  if (_cache.has(key)) _cache.delete(key);
   _cache.set(key, { value, exp: now + ttlMs });
+  if (_cache.size > _maxCacheEntries) {
+    for (const [k, v] of _cache) {
+      if (v.exp <= now) _cache.delete(k);
+    }
+    while (_cache.size > _maxCacheEntries) {
+      const oldest = _cache.keys().next().value;
+      if (oldest === undefined) break;
+      _cache.delete(oldest);
+    }
+  }
+}
+
+function clearCache() {
+  _cache.clear();
+  _inflight.clear();
+}
+
+function getCacheSize() {
+  return _cache.size;
+}
+
+function setMaxCacheEntries(n) {
+  const parsed = parseInt(n, 10);
+  if (Number.isFinite(parsed) && parsed > 0) _maxCacheEntries = parsed;
 }
 
 function cached(key, ttlMs, fn) {
   const hit = getCache(key);
   if (hit !== null) return Promise.resolve(hit);
-  return Promise.resolve()
+  const pending = _inflight.get(key);
+  if (pending) return pending;
+  const p = Promise.resolve()
     .then(fn)
     .then((value) => {
       setCache(key, value, ttlMs);
       return value;
     })
-    .catch(() => null);
+    .catch(() => null)
+    .finally(() => {
+      _inflight.delete(key);
+    });
+  _inflight.set(key, p);
+  return p;
 }
 
 function withTimeout(promise, ms, fallback = null) {
@@ -172,8 +248,15 @@ module.exports = {
   getJson,
   getText,
   withTimeout,
+  runWithRequestContext,
+  getRequestContext,
+  recordTransport,
+  linkAbortSignals,
   getCache,
   setCache,
+  clearCache,
+  getCacheSize,
+  setMaxCacheEntries,
   normTitle,
   stripHtml,
   parseEpNum,

@@ -158,3 +158,103 @@ test('Xem20 provider logs in once, selects exact season/episode variants and res
   assert.equal(calls.filter((call) => call.url.endsWith('/login') && call.method === 'POST').length, 1);
   assert.ok(calls.some((call) => call.body.includes('_token=release-token')));
 });
+
+test('Xem20 concurrent forced re-login shares one login without wiping cookies mid-flight', async () => {
+  let loginPosts = 0;
+  let clearedCount = 0;
+  const jar = {
+    removeAllCookies: async () => {
+      clearedCount++;
+      await new Promise((r) => setTimeout(r, 15));
+    }
+  };
+  const fetchMock = async (url, options = {}) => {
+    if (String(url).endsWith('/login') && (options.method || 'GET') === 'GET') {
+      await new Promise((r) => setTimeout(r, 20));
+      return response({ url, body: '<input name="_token" value="login-tok"><input name="password">' });
+    }
+    if (String(url).endsWith('/login') && options.method === 'POST') {
+      loginPosts++;
+      await new Promise((r) => setTimeout(r, 20));
+      return response({ url: 'https://xem20.net/', body: '<meta name="csrf-token" content="new-tok">' });
+    }
+    return response({ url, status: 404, body: '' });
+  };
+
+  const provider = new Xem20Provider({
+    id: 'xem20', name: 'Xem20', prefix: 'x20_', apiUrl: 'https://xem20.net',
+    referer: 'https://xem20.net/', login: 'tester', password: 'secret'
+  }, { jar, wrappedFetch: fetchMock });
+
+  const results = await Promise.all([
+    provider.ensureLoggedIn(true),
+    provider.ensureLoggedIn(true),
+    provider.ensureLoggedIn(true)
+  ]);
+  assert.deepEqual(results, [true, true, true]);
+  assert.equal(clearedCount, 1);
+  assert.equal(loginPosts, 1);
+});
+
+test('Xem20 deduplicates identical releases before requesting tickets and includes series size', async () => {
+  const accessCalls = [];
+  const dupHtml = `
+    <html><head><meta name="csrf-token" content="ptok"></head><body>
+      <h1>Test Movie (2025)</h1>
+      <article class="cd-release">
+        <p class="cd-release__name">Test.Movie.2025.1080p.mp4</p>
+        <div class="cd-release__meta">1080P · Vietsub · 3.3 GB</div>
+        <form action="/download-links/201/access"></form>
+      </article>
+      <article class="cd-release">
+        <p class="cd-release__name">Test.Movie.2025.1080p.mp4</p>
+        <div class="cd-release__meta">1080P · Vietsub · 3.3 GB</div>
+        <form action="/download-links/202/access"></form>
+      </article>
+    </body></html>
+  `;
+  const seriesHtml = `
+    <html><head><meta name="csrf-token" content="ptok"></head><body>
+      <h1>Test Series (2025)</h1>
+      <article class="cd-release">
+        <p class="cd-release__name">S1E1 Remux</p>
+        <div class="cd-release__meta">1080P · Thuyết minh · 10.9 GB</div>
+        <form action="/download-links/203/access"></form>
+      </article>
+    </body></html>
+  `;
+  const fetchMock = async (url, options = {}) => {
+    const u = String(url);
+    if (u.endsWith('/login') && (options.method || 'GET') === 'GET') {
+      return response({ url, body: '<input name="_token" value="ltok"><input name="password">' });
+    }
+    if (u.endsWith('/login') && options.method === 'POST') {
+      return response({ url: 'https://xem20.net/', body: '<meta name="csrf-token" content="htok">' });
+    }
+    if (u.endsWith('/dup-movie')) return response({ url, body: dupHtml });
+    if (u.endsWith('/sized-series')) return response({ url, body: seriesHtml });
+    const match = u.match(/download-links\/(\d+)\/access/);
+    if (match) {
+      accessCalls.push(match[1]);
+      return response({
+        url,
+        status: 302,
+        headers: { location: `https://dl.downfshare.top/x/${'d'.repeat(39)}${match[1].slice(-1)}/play` }
+      });
+    }
+    return response({ url, status: 404, body: '' });
+  };
+
+  const provider = new Xem20Provider({
+    id: 'xem20', name: 'Xem20', prefix: 'x20_', apiUrl: 'https://xem20.net',
+    referer: 'https://xem20.net/', login: 'tester', password: 'secret'
+  }, { wrappedFetch: fetchMock });
+
+  const movieStreams = await provider.streamsFromSlug(encodeSlug('dup-movie'), 'movie', 1, 1);
+  assert.equal(movieStreams.length, 1);
+  assert.deepEqual(accessCalls, ['201']);
+
+  const seriesStreams = await provider.streamsFromSlug(encodeSlug('sized-series'), 'series', 1, 1);
+  assert.equal(seriesStreams.length, 1);
+  assert.ok(seriesStreams[0].title.includes('10.9 GB'));
+});

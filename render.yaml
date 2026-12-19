@@ -5,18 +5,20 @@ services:
     runtime: node
     plan: free
     region: singapore   # gần Việt Nam nhất; có thể đổi: oregon | frankfurt | ohio | virginia
-    buildCommand: npm install
+    buildCommand: npm ci --omit=dev
     startCommand: npm start
-    healthCheckPath: /
+    healthCheckPath: /health
     autoDeploy: true
     envVars:
       - key: NODE_ENV
         value: production
+      - key: NODE_VERSION
+        value: "20"
       # Tuỳ chọn: bật một tập nguồn cụ thể — Xem20 cần thêm hai secret bên dưới.
       # - key: PROVIDERS
       #   value: kkphim,k20,xem20,nguonc,phim4k,tophim,vnstream,ophim
       # - key: PROXY_PROVIDERS
-      #   value: nguonc
+      #   value: nguonc,phim4k
       # Đặt hai giá trị Xem20 bằng Render Dashboard → Environment → Add Secret.
       # Không ghi credential thật vào file này.
       # - key: XEM20_LOGIN

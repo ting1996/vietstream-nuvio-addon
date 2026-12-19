@@ -179,3 +179,78 @@ test('GET and HEAD /hls/seg support Range requests for direct MKV files', async 
     await new Promise((resolve) => upstream.close(resolve));
   }
 });
+
+test('GET /hls/manifest.m3u8 rewrites segment extensions and /hls/seg.ts strips fake PNG headers', async () => {
+  const tsPayload = makeTsPackets(5, 0x30);
+  const fakePng = Buffer.concat([makeFakePngPrefix(120), tsPayload]);
+  const playlist = [
+    '#EXTM3U',
+    '#EXT-X-VERSION:3',
+    '#EXT-X-KEY:METHOD=AES-128,URI="enc.key"',
+    '#EXTINF:4.0,',
+    'segment1.png',
+    '#EXTINF:4.0,',
+    'segment2',
+    '#EXTINF:4.0,',
+    'segment3.m4s',
+    '#EXTINF:4.0,',
+    'segment4.mp4',
+    '#EXT-X-STREAM-INF:BANDWIDTH=1000',
+    'variant.m3u8'
+  ].join('\n');
+
+  const upstream = http.createServer((req, res) => {
+    if (req.url === '/master.m3u8') {
+      res.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl' });
+      res.end(playlist);
+      return;
+    }
+    if (req.url === '/segment1.png') {
+      res.writeHead(200, {
+        'Content-Type': 'image/png',
+        'Content-Length': String(fakePng.length)
+      });
+      res.end(fakePng);
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  await new Promise((resolve) => upstream.listen(0, '127.0.0.1', resolve));
+  const upPort = upstream.address().port;
+
+  const app = express();
+  app.use('/', router);
+  const proxyServer = http.createServer(app);
+  await new Promise((resolve) => proxyServer.listen(0, '127.0.0.1', resolve));
+  const proxyPort = proxyServer.address().port;
+
+  try {
+    const m3u8Target = `http://127.0.0.1:${upPort}/master.m3u8`;
+    const res = await fetch(`http://127.0.0.1:${proxyPort}/hls/manifest.m3u8?url=${b64e(m3u8Target)}&ref=&origin=`);
+    assert.equal(res.status, 200);
+    const rewritten = await res.text();
+    const lines = rewritten.split('\n');
+
+    const keyLine = lines.find((l) => l.startsWith('#EXT-X-KEY:'));
+    assert.match(keyLine, /URI="http:\/\/127\.0\.0\.1:\d+\/hls\/seg\?url=/);
+
+    const pngLine = lines[lines.indexOf('segment1.png') >= 0 ? -1 : 4];
+    assert.match(pngLine, /\/hls\/seg\.ts\?url=/);
+    assert.match(lines[6], /\/hls\/seg\.ts\?url=/);
+    assert.match(lines[8], /\/hls\/seg\.m4s\?url=/);
+    assert.match(lines[10], /\/hls\/seg\.mp4\?url=/);
+    assert.match(lines[12], /\/hls\/manifest\.m3u8\?url=/);
+
+    const segRes = await fetch(pngLine);
+    assert.equal(segRes.status, 200);
+    assert.equal(segRes.headers.get('content-type'), 'video/mp2t');
+    assert.equal(segRes.headers.get('content-length'), String(tsPayload.length));
+    const segBody = Buffer.from(await segRes.arrayBuffer());
+    assert.deepEqual(segBody, tsPayload);
+  } finally {
+    await new Promise((resolve) => proxyServer.close(resolve));
+    await new Promise((resolve) => upstream.close(resolve));
+  }
+});

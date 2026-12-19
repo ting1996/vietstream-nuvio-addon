@@ -1,0 +1,39 @@
+name: Live Nuvio E2E
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  e2e:
+    name: Live E2E + Decode
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Ensure ffmpeg and ffprobe are installed
+        run: |
+          if ! command -v ffmpeg >/dev/null 2>&1 || ! command -v ffprobe >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends ffmpeg
+          fi
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run live Nuvio E2E suite
+        env:
+          XEM20_LOGIN: ${{ secrets.XEM20_LOGIN }}
+          XEM20_PASSWORD: ${{ secrets.XEM20_PASSWORD }}
+        run: npm run test:e2e

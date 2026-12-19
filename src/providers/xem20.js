@@ -4,8 +4,9 @@ const makeFetchCookie = require('fetch-cookie').default;
 const { CookieJar } = require('tough-cookie');
 const cheerio = require('cheerio');
 const BaseProvider = require('./base');
+const { parseGenreFilter } = require('../genres');
 const { CONFIG } = require('../config');
-const { cached, detectAudio, parseEpNum, qualityFromText } = require('../utils');
+const { cached, detectAudio, parseEpNum, qualityFromText, getRequestContext, recordTransport, linkAbortSignals } = require('../utils');
 
 function encodeSlug(slug) {
   return Buffer.from(String(slug || ''), 'utf8').toString('base64url');
@@ -200,16 +201,24 @@ class Xem20Provider extends BaseProvider {
 
   async requestRaw(url, options = {}, timeout = CONFIG.timeout) {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeout);
+    const ctx = getRequestContext();
+    const cleanupSignals = linkAbortSignals(controller, [ctx && ctx.signal, options.signal]);
+    const timer = setTimeout(() => controller.abort(new Error('timeout')), timeout);
     try {
-      return await this.fetch(url, {
+      const response = await this.fetch(url, {
         redirect: 'follow',
         ...options,
         headers: { ...this.headers, ...(options.headers || {}) },
         signal: controller.signal
       });
+      recordTransport(response.status < 500);
+      return response;
+    } catch (err) {
+      recordTransport(false);
+      throw err;
     } finally {
       clearTimeout(timer);
+      cleanupSignals();
     }
   }
 
@@ -220,14 +229,16 @@ class Xem20Provider extends BaseProvider {
 
   async ensureLoggedIn(force = false) {
     if (!this.cfg.login || !this.cfg.password) return false;
-    if (force) {
-      this.loggedIn = false;
-      this.csrfToken = null;
-      await this.jar.removeAllCookies();
-    }
-    if (this.loggedIn && this.csrfToken) return true;
     if (this.loginPromise) return this.loginPromise;
-    this.loginPromise = this.login().finally(() => {
+    if (!force && this.loggedIn && this.csrfToken) return true;
+    this.loginPromise = (async () => {
+      if (force) {
+        this.loggedIn = false;
+        this.csrfToken = null;
+        await this.jar.removeAllCookies();
+      }
+      return this.login();
+    })().finally(() => {
       this.loginPromise = null;
     });
     return this.loginPromise;
@@ -298,6 +309,58 @@ class Xem20Provider extends BaseProvider {
       }
       return parseSearchHtml(result.text, this.cfg.apiUrl);
     })) || [];
+  }
+
+  async listCatalog(kind, extra = {}) {
+    if (!(await this.ensureLoggedIn())) return [];
+    if (extra.search) return (await this.search(extra.search)).map((i) => this.toMeta(i));
+
+    const k = String(kind || '');
+    const isSeries = /series|phim-bo/.test(k);
+    const page = Math.max(1, Math.floor((parseInt(extra.skip, 10) || 0) / 18) + 1);
+    const gf = parseGenreFilter(extra.genre);
+    let reqPath;
+    let forcedType = null;
+    if (gf) {
+      if (gf.kind === 'country') {
+        reqPath = `/quoc-gia/${encodeURIComponent(gf.value)}?page=${page}`;
+      } else if (gf.kind === 'lang') {
+        reqPath = `/danh-sach/${isSeries ? 'phim-bo' : 'phim-le'}?page=${page}`;
+        forcedType = isSeries ? 'series' : 'movie';
+      } else {
+        reqPath = `/the-loai/${encodeURIComponent(gf.value)}?page=${page}`;
+      }
+    } else if (k === 'popular-movie') {
+      reqPath = `/danh-sach/phim-le?page=${page}`;
+      forcedType = 'movie';
+    } else if (k === 'popular-series') {
+      reqPath = `/danh-sach/phim-bo?page=${page}`;
+      forcedType = 'series';
+    } else if (k === 'trending-movie') {
+      reqPath = page === 1 ? '/' : `/danh-sach/phim-4k?page=${page}`;
+      forcedType = page === 1 ? null : 'movie';
+    } else {
+      reqPath = page === 1 ? '/' : `/danh-sach/phim-bo?page=${page}`;
+      forcedType = page === 1 ? null : 'series';
+    }
+
+    let items = (await cached(`x20:cat:${reqPath}`, 15 * 60 * 1000, async () => {
+      const targetUrl = `${this.cfg.apiUrl}${reqPath}`;
+      const result = await this.requestText(targetUrl, {}, this.cfg.searchTimeout || 8000);
+      if (new URL(result.response.url || targetUrl).pathname === '/login') {
+        if (!(await this.ensureLoggedIn(true))) return [];
+        const retry = await this.requestText(targetUrl, {}, this.cfg.searchTimeout || 8000);
+        if (!retry.response.ok) return [];
+        return parseSearchHtml(retry.text, this.cfg.apiUrl);
+      }
+      if (!result.response.ok) return [];
+      return parseSearchHtml(result.text, this.cfg.apiUrl);
+    })) || [];
+
+    if (gf && gf.kind === 'lang') {
+      items = items.filter((item) => /l[oồ]ng\s*ti[eế]ng/i.test(`${item.name} ${item.description || ''}`));
+    }
+    return items.map((item) => this.toMeta(forcedType ? { ...item, type: forcedType } : item));
   }
 
   async resolveStream({ title, year, type = 'movie', season = 1, episode = 1 } = {}) {
@@ -389,16 +452,28 @@ class Xem20Provider extends BaseProvider {
     const detail = await this.detail(slug);
     if (!detail) return [];
     const releases = this.pickReleases(detail, type, season, episode);
-    const results = await Promise.allSettled(releases.map(async (release) => {
+    const seenRelease = new Set();
+    const uniqueReleases = releases.filter((release) => {
+      const key = `${String(release.name || '').trim().toLowerCase()}|${String(release.metaText || '').trim().toLowerCase()}`;
+      if (seenRelease.has(key)) return false;
+      seenRelease.add(key);
+      return true;
+    });
+    const results = await Promise.allSettled(uniqueReleases.map(async (release) => {
       const url = await cached(`x20:stream:${release.downloadLinkId}`, 2 * 60 * 60 * 1000, () =>
         this.accessRelease(detail, release)
       );
       if (!url) return null;
       const audio = detectAudio(`${release.name} ${release.metaText}`, 'Vietsub');
       const quality = qualityFromText(`${release.name} ${release.metaText}`, 'Auto');
+      const sizeMatch = String(release.metaText || '').match(/\b\d+(?:\.\d+)?\s*(?:GB|MB)\b/i);
+      const baseLabel = detail.type === 'series' ? `Tập ${release.episode || episode}` : release.name || 'Full';
+      const epLabel = detail.type === 'series' && sizeMatch && !baseLabel.includes(sizeMatch[0])
+        ? `${baseLabel} · ${sizeMatch[0]}`
+        : baseLabel;
       const stream = this.makeStream({
         movieName: detail.name,
-        epLabel: detail.type === 'series' ? `Tập ${release.episode || episode}` : release.name || 'Full',
+        epLabel,
         audio,
         quality,
         url,

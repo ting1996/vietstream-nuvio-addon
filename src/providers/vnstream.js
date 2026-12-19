@@ -1,6 +1,7 @@
 'use strict';
 
 const BaseProvider = require('./base');
+const { parseGenreFilter } = require('../genres');
 const { getText, getJson, parseEpNum, detectAudio, cached, mapImageUrl } = require('../utils');
 const { CONFIG } = require('../config');
 
@@ -32,7 +33,7 @@ class VnstreamProvider extends BaseProvider {
   async search(q) {
     if (!q) return [];
     return cached(`vn:search:${q}`, 10 * 60 * 1000, async () => {
-      const data = await getJson(`${this.cfg.apiUrl}/movies/search?q=${encodeURIComponent(q)}`, {
+      const data = await getJson(`${this.cfg.apiUrl}/movies/search?keyword=${encodeURIComponent(q)}`, {
         headers: { 'User-Agent': UA, Referer: this.cfg.referer }
       });
       const result = (data && data.result) || [];
@@ -63,24 +64,37 @@ class VnstreamProvider extends BaseProvider {
   }
 
   async listCatalog(kind, extra = {}) {
+    const k = String(kind || '');
+    const isSeries = /series|bo/.test(k);
     const page = Math.max(1, Math.floor((parseInt(extra.skip, 10) || 0) / 20) + 1);
     if (extra.search) return (await this.search(extra.search)).map((i) => this.toMeta(i));
+    const gf = parseGenreFilter(extra.genre);
+    if (gf && gf.kind === 'lang') return [];
 
-    if (kind === 'moi') {
+    if (!gf && page === 1 && (k === 'moi' || k.startsWith('trending') || k.startsWith('popular'))) {
       const data = await getJson(`${this.cfg.apiUrl}/movies/hot`, {
         headers: { 'User-Agent': UA, Referer: this.cfg.referer }
       });
       const result = (data && data.result) || [];
       return result.slice(0, 40).map((it) =>
-        this.toMeta({ slug: it.slug, name: it.name, poster: mapImageUrl(it.poster || it.thumbnail, null), type: 'movie' })
+        this.toMeta({
+          slug: it.slug,
+          name: it.name,
+          year: it.publish_year || it.year || null,
+          poster: mapImageUrl(it.poster || it.thumbnail, null),
+          type: it.type === 'series' ? 'series' : 'movie'
+        })
       );
     }
 
-    // Các mục còn lại scrape HTML danh sách (phim-bo, the-loai/...)
-    const path =
-      kind === 'bo'
+    // Các mục còn lại scrape HTML danh sách (phim-le, phim-bo, the-loai/..., quoc-gia/...)
+    const path = gf
+      ? gf.kind === 'country'
+        ? `${this.cfg.siteUrl}/quoc-gia/${encodeURIComponent(gf.value)}?page=${page}`
+        : `${this.cfg.siteUrl}/the-loai/${encodeURIComponent(gf.value)}?page=${page}`
+      : isSeries
         ? `${this.cfg.siteUrl}/phim-bo?page=${page}`
-        : `${this.cfg.siteUrl}/the-loai/${kind}?page=${page}`;
+        : `${this.cfg.siteUrl}/phim-le?page=${page}`;
     return cached(`vn:cat:${path}`, 30 * 60 * 1000, async () => {
       let html = await getText(path, { headers: { 'User-Agent': UA, Referer: this.cfg.referer }, timeout: 10000 });
       if (!html) return [];
@@ -94,7 +108,7 @@ class VnstreamProvider extends BaseProvider {
         const slug = m[1];
         if (seen.has(slug)) continue;
         seen.add(slug);
-        out.push(this.toMeta({ slug, name: m[2], type: kind === 'bo' ? 'series' : 'movie' }));
+        out.push(this.toMeta({ slug, name: m[2], type: isSeries ? 'series' : 'movie' }));
       }
       return out;
     });
@@ -211,11 +225,24 @@ class VnstreamProvider extends BaseProvider {
     return m ? m[0] : null;
   }
 
-  async streamsFromSlug(slug, type, season, episode) {
+  async resolveStream({ imdbId, title, year, type, season, episode }) {
+    const hits = await this.search(title);
+    const cands = this.matchCandidates(hits, { title, year, imdbId, type, season });
+    for (const it of cands.slice(0, 3)) {
+      try {
+        const streams = it.id
+          ? await this.streamsFromMovie(it, type, season, episode)
+          : await this.streamsFromSlug(it.slug, type, season, episode);
+        if (streams.length) return streams;
+      } catch { /* thử ứng viên kế tiếp */ }
+    }
+    return [];
+  }
+
+  async streamsFromMovie(movie, type, season, episode) {
     const isMovie = type !== 'series';
-    const d = await this.detailFromSite(slug);
-    if (!d || !d.id) return [];
-    let eps = await this.episodes(d.id);
+    if (!movie || !movie.id || !movie.slug) return [];
+    const eps = await this.episodes(movie.id);
     if (!eps.length) return [];
 
     // chọn tập
@@ -226,34 +253,48 @@ class VnstreamProvider extends BaseProvider {
       const bySeason = eps.filter((e) => (parseInt(e.season_number, 10) || 1) === s);
       pool = bySeason.length ? bySeason : eps;
       const byNum = pool.filter((e) => parseEpNum(e.name) === target || parseEpNum(e.slug) === target);
-      pool = byNum.length ? byNum : pool;
+      if (!byNum.length) return [];
+      pool = byNum;
     } else {
-      pool = eps.filter((e) => /full|tap-full/i.test(`${e.name} ${e.slug}`)) || eps;
-      if (!pool.length) pool = eps;
+      const full = eps.filter((e) => /full|tap-full/i.test(`${e.name} ${e.slug}`));
+      pool = full.length ? full : eps;
     }
     if (!pool.length) return [];
 
-    // mỗi server có bản ghi riêng cho cùng tập; sắp xếp theo mức ưu tiên audio
+    // mỗi server có bản ghi riêng cho cùng tập; sắp xếp theo mức ưu tiên audio và lấy song song
     const sorted = [...pool].sort((a, b) => serverScore(a.server) - serverScore(b.server));
-    const streams = [];
+    const picked = [];
     const used = new Set();
-    for (const ep of sorted.slice(0, 3)) {
+    for (const ep of sorted) {
       if (used.has(ep.server)) continue;
       used.add(ep.server);
-      const m3u8 = await this.watchM3u8(slug, ep.id);
-      if (!m3u8) continue;
-      streams.push(
-        this.makeStream({
-          movieName: d.name,
+      picked.push(ep);
+      if (picked.length >= 3) break;
+    }
+
+    const settled = await Promise.allSettled(
+      picked.map(async (ep) => {
+        const m3u8 = await this.watchM3u8(movie.slug, ep.id);
+        if (!m3u8) return null;
+        return this.makeStream({
+          movieName: movie.name,
           epLabel: isMovie ? 'Full' : `Tập ${parseEpNum(ep.name) || episode}`,
           audio: detectAudio(ep.server, 'Vietsub'),
           quality: 'HD',
           url: m3u8,
           headers: { 'User-Agent': UA, Referer: `${this.cfg.siteUrl}/` }
-        })
-      );
-    }
-    return streams;
+        });
+      })
+    );
+    return settled
+      .filter((r) => r.status === 'fulfilled' && r.value)
+      .map((r) => r.value);
+  }
+
+  async streamsFromSlug(slug, type, season, episode) {
+    const d = await this.detailFromSite(slug);
+    if (!d || !d.id) return [];
+    return this.streamsFromMovie(d, type, season, episode);
   }
 }
 

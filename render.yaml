@@ -25,9 +25,9 @@ services:
       #   sync: false
       # - key: XEM20_PASSWORD
       #   sync: false
-      # Tuỳ chọn: cookie phiên trình duyệt sau khi tự đăng nhập trên xem20.net
-      # (phimhdchill-session=...; XSRF-TOKEN=...)
-      # - key: XEM20_COOKIE
+      # Tuỳ chọn: token Bearer tĩnh — nếu set, addon dùng thẳng token này thay vì
+      # gọi /login (tránh rate limit 10 lần/giờ). Hết hạn thì thay bằng token mới.
+      # - key: XEM20_BEARER_TOKEN
       #   sync: false
       # Tuỳ chọn: nếu đã đặt PHIM4K_WORKER_URL thì Xem20 tự dùng <PHIM4K_WORKER_URL>/xem20
       # (đặt XEM20_RELAY_URL=none để tắt).

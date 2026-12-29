@@ -68,12 +68,12 @@ const PROVIDERS = {
     referer: `${process.env.XEM20_SITE_URL || 'https://xem20.net'}/`,
     login: process.env.XEM20_LOGIN || '',
     password: process.env.XEM20_PASSWORD || '',
-    cookie: (process.env.XEM20_COOKIE || '').trim(),
+    bearerToken: (process.env.XEM20_BEARER_TOKEN || '').trim(),
     relayUrl: RAW_XEM20_RELAY === 'none'
       ? ''
       : (RAW_XEM20_RELAY || (PHIM4K_WORKER_URL ? `${PHIM4K_WORKER_URL}/xem20` : '')),
     relayToken: (process.env.XEM20_RELAY_TOKEN || '').trim(),
-    enabled: !!((process.env.XEM20_LOGIN && process.env.XEM20_PASSWORD) || (process.env.XEM20_COOKIE && process.env.XEM20_COOKIE.trim())) &&
+    enabled: !!((process.env.XEM20_LOGIN && process.env.XEM20_PASSWORD) || (process.env.XEM20_BEARER_TOKEN && process.env.XEM20_BEARER_TOKEN.trim())) &&
       (ENABLED_LIST ? ENABLED_LIST.includes('xem20') : true),
     authTimeout: parseInt(process.env.XEM20_AUTH_TIMEOUT, 10) || 12000,
     searchTimeout: parseInt(process.env.XEM20_SEARCH_TIMEOUT, 10) || 8000,

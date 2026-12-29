@@ -1,3 +1,8 @@
 node_modules/
 .env
 *.log
+
+# Local artifacts / caches (not source)
+apk/
+__pycache__/
+*.pyc

@@ -93,8 +93,8 @@ docker run -d -p 7001:7001 --name vietstream vietstream-addon
 | `PHIM4K_API_URL` | `https://vsmov.com/api` | API Phim4K/VSMOV |
 | `PHIM4K_WORKER_URL` | — | URL Cloudflare Worker (`cloudflare-worker/phim4k-proxy.mjs`) để bóc header PNG giả của Phim4K ở edge thay vì qua Render |
 | `XEM20_SITE_URL` | `https://xem20.net` | Domain phim Xem20/Xem14; không dùng các domain look-alike |
-| `XEM20_LOGIN` / `XEM20_PASSWORD` | — | **Bắt buộc** — tài khoản Xem20 (email + mật khẩu); thiếu một trong hai thì nguồn tự ẩn |
-| `XEM20_COOKIE` | — | (không còn dùng) luồng HTML cũ cần cookie trình duyệt; app JSON API mới chỉ dùng `XEM20_LOGIN`/`XEM20_PASSWORD` |
+| `XEM20_LOGIN` / `XEM20_PASSWORD` | — | Tài khoản Xem20 (email + mật khẩu) cho luồng tự đăng nhập Bearer. Cần **cả hai** *hoặc* `XEM20_BEARER_TOKEN`; thiếu cả hai thì nguồn tự ẩn |
+| `XEM20_BEARER_TOKEN` | — | Tuỳ chọn: token Bearer tĩnh. Nếu set, addon dùng thẳng token này thay vì gọi `/login` (tránh rate limit 10 lần/giờ). Token hết hạn thì phải thay bằng token mới |
 | `XEM20_RELAY_URL` / `XEM20_RELAY_TOKEN` | `<PHIM4K_WORKER_URL>/xem20` / — | Relay tuỳ chọn khi Render bị `xem20.net` trả `HTTP 520`; mặc định dùng chung Worker `PHIM4K_WORKER_URL` (đặt `none` để tắt) |
 | `OPHIM_API_URL` | `https://www.ophim.live` | API OPhim (đổi khi có domain clone mới) |
 | `VNSTREAM_API_URL` | (API cobephim) | API VnStream |

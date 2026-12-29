@@ -208,7 +208,11 @@ class Xem20Provider extends BaseProvider {
   }
 
   // Trả về Bearer token (cache) hoặc null nếu không đăng nhập được.
+  // Nếu XEM20_BEARER_TOKEN được set -> dùng thẳng token tĩnh đó, bỏ qua login
+  // (tránh gọi /login -> không dính rate limit 10 lần/giờ). Token hết hạn thì
+  // phải thay bằng token mới trong .env.
   async ensureLoggedIn(force = false) {
+    if (this.cfg.bearerToken) return this.cfg.bearerToken;
     if (!force && this.token && this.tokenExp > Date.now()) return this.token;
     if (!this.cfg.login || !this.cfg.password) return null;
     if (this.loginPromise) return this.loginPromise;

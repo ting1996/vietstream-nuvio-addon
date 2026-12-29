@@ -1,0 +1,37 @@
+# Render Blueprint — tự động deploy khi bấm nút "Deploy to Render"
+services:
+  - type: web
+    name: vietstream-addon
+    runtime: node
+    plan: free
+    region: singapore   # gần Việt Nam nhất; có thể đổi: oregon | frankfurt | ohio | virginia
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /
+    autoDeploy: true
+    envVars:
+      - key: NODE_ENV
+        value: production
+      # Tuỳ chọn: Cloudflare Worker miễn phí để bóc header PNG giả của Phim4K
+      # (không relay video qua Render). Deploy từ cloudflare-worker/phim4k-proxy.mjs.
+      # - key: PHIM4K_WORKER_URL
+      #   value: https://vietstream-phim4k-proxy.<subdomain>.workers.dev
+      # Tuỳ chọn: bật một tập nguồn cụ thể — Xem20 cần thêm hai secret bên dưới.
+      # - key: PROVIDERS
+      #   value: kkphim,xem20,nguonc,phim4k,vnstream,ophim
+      # Đặt hai giá trị Xem20 bằng Render Dashboard → Environment → Add Secret.
+      # Không ghi credential thật vào file này.
+      # - key: XEM20_LOGIN
+      #   sync: false
+      # - key: XEM20_PASSWORD
+      #   sync: false
+      # Tuỳ chọn: cookie phiên trình duyệt sau khi tự đăng nhập trên xem20.net
+      # (phimhdchill-session=...; XSRF-TOKEN=...)
+      # - key: XEM20_COOKIE
+      #   sync: false
+      # Tuỳ chọn: nếu đã đặt PHIM4K_WORKER_URL thì Xem20 tự dùng <PHIM4K_WORKER_URL>/xem20
+      # (đặt XEM20_RELAY_URL=none để tắt).
+      # - key: XEM20_RELAY_URL
+      #   value: https://vietstream-phim4k-proxy.<subdomain>.workers.dev/xem20
+      # - key: XEM20_RELAY_TOKEN
+      #   sync: false

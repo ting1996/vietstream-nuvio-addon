@@ -1,0 +1,7 @@
+name = "vietstream-phim4k-proxy"
+main = "phim4k-proxy.mjs"
+compatibility_date = "2025-01-01"
+
+# Tuỳ chọn: ghi đè danh sách domain được phép proxy (phân tách bằng dấu phẩy)
+# [vars]
+# ALLOWED_HOSTS = "vsmov.com,streamvsmov.com"
